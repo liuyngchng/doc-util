@@ -2,6 +2,10 @@
 dist/*
 logs/*
 
+# Docker image export archives (build.sh 生成)
+*.tar
+*.tar.gz
+
 # Server result cache (bbolt DB generated at runtime)
 /cache/
 

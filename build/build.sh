@@ -140,6 +140,48 @@ if $PRUNE; then
   "$SCRIPT_DIR/build/prune_images.sh"
 fi
 
+# ---- Export image to tar + tar.gz ----
+# 输出到项目根目录，命名：doc-util.<version>.<timestamp>.tar(.gz)
+IMAGE_NAME="doc-util"
+FULL_TAG="${IMAGE_NAME}:${VERSION}"
+TAR_BASENAME="${IMAGE_NAME}.${VERSION}"
+TAR_OUT_DIR="$SCRIPT_DIR"
+EXPORT_TS="$(date +%Y%m%d%H%M%S)"
+TAR_FILE="$TAR_OUT_DIR/${TAR_BASENAME}.${EXPORT_TS}.tar"
+TAR_GZ_FILE="${TAR_FILE}.gz"
+
+echo ""
+echo "=== 导出 Docker 镜像 ==="
+echo "[export] 清理历史 docker image 导出文件 (${IMAGE_NAME}.*.tar / .tar.gz)"
+find "$TAR_OUT_DIR" -maxdepth 1 -type f \
+  \( -name "${IMAGE_NAME}.${VERSION}.*.tar.gz" -o -name "${IMAGE_NAME}.${VERSION}.*.tar" \) \
+  -delete -print || true
+
+echo "[export] docker save ${FULL_TAG} -> ${TAR_FILE}"
+docker save "${FULL_TAG}" -o "$TAR_FILE"
+ls -lh "$TAR_FILE"
+
+echo "[export] 生成 tar.gz"
+gzip -f "$TAR_FILE"
+ls -lh "$TAR_GZ_FILE"
+
+# ---- 打包部署文件（server 部署必需，不含构建脚本/Dockerfile） ----
+# 部署脚本版本号硬编码，不依赖 package.json。
+BUILD_DEPLOY_BASENAME="${IMAGE_NAME}-deploy-config.${VERSION}"
+BUILD_DEPLOY_FILE="$TAR_OUT_DIR/${BUILD_DEPLOY_BASENAME}.${EXPORT_TS}.tar.gz"
+
+echo ""
+echo "=== 打包部署文件 ==="
+echo "[build-pkg] 清理历史部署包 (${IMAGE_NAME}-deploy-config.*.tar.gz)"
+find "$TAR_OUT_DIR" -maxdepth 1 -type f -name "${IMAGE_NAME}-deploy-config.*.tar.gz" -delete -print || true
+
+echo "[build-pkg] tar -czf -> ${BUILD_DEPLOY_FILE}"
+tar -czf "$BUILD_DEPLOY_FILE" \
+  -C "$SCRIPT_DIR" \
+  deploy/deploy.sh \
+  deploy/deploy_mcp.sh
+ls -lh "$BUILD_DEPLOY_FILE"
+
 echo ""
 echo "=== Done ==="
 echo "  Docker image: doc-util:$VERSION"
@@ -153,3 +195,6 @@ echo ""
 echo "HTTPS enabled by default (self-signed cert for localhost)."
 echo "  Health check: curl -k https://localhost:20002/health"
 echo "  Logs on host:  cat logs/server.log"
+echo ""
+echo " 镜像归档: ${TAR_GZ_FILE}"
+echo " 部署包:   ${BUILD_DEPLOY_FILE}"

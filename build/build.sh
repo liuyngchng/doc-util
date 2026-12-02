@@ -188,6 +188,7 @@ echo "[build-pkg] tar -czf -> ${BUILD_DEPLOY_FILE}"
 tar -czf "$BUILD_DEPLOY_FILE" \
   -C "$SCRIPT_DIR" \
   deploy/deploy.sh \
+  deploy/deploy-host.sh \
   deploy/deploy_mcp.sh
 ls -lh "$BUILD_DEPLOY_FILE"
 

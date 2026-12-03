@@ -261,7 +261,7 @@ curl -X DELETE -k --noproxy "*" https://localhost:8443/cache/clear -w'\n'
 
 | 环境变量 | 默认值 | 说明 |
 |----------|--------|------|
-| `PORT` | `8080` | 监听端口 |
+| `PORT` | `20002` | 监听端口 |
 | `LOG_LEVEL` | `info` | 日志级别：`debug` / `info` / `warn` / `error` |
 | `LOG_DIR` | (空) | 日志输出目录（不设置则只写 stderr）。设置后写入 `server.log`，按天滚动，前一天日志 gzip 压缩为 `server.log.<日期>.gz` |
 | `MAX_CONCURRENT_CONVERSIONS` | `4` | 并发转换上限（超限返回 429） |

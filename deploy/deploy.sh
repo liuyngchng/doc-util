@@ -56,7 +56,7 @@ docker run -dit --name "$CONTAINER" \
   --network llm_net \
   -v "$SCRIPT_DIR/logs:/app/logs" \
   -v "$SCRIPT_DIR/cache:/app/cache" \
-  -p 20002:8080 \
+  -p 20002:20002 \
   "$IMAGE"
 
 echo "容器 $CONTAINER 已启动"
@@ -67,9 +67,9 @@ echo "部署完成"
 # 注意：TLS 默认启用（自签名证书），证书 SAN 为 localhost，其他容器需 --insecure
 echo -e "\n\033[1;31m══════════════════════════════════════════════════════════════\033[0m"
 echo -e "\033[1;31m  llm_net 网络内访问地址（同宿主机其他容器可用）：          \033[0m"
-echo -e "\033[1;31m      https://doc-util:8080                           \033[0m"
+echo -e "\033[1;31m      https://doc-util:20002                          \033[0m"
 echo -e "\033[1;31m  注意：证书为自签名（SAN: localhost），客户端需 -k/--insecure\033[0m"
-echo -e "\033[1;31m      curl -k https://doc-util:8080/health            \033[0m"
+echo -e "\033[1;31m      curl -k https://doc-util:20002/health           \033[0m"
 echo -e "\033[1;31m══════════════════════════════════════════════════════════════\033[0m\n"
 
 docker logs -f "$CONTAINER"

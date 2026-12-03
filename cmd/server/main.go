@@ -121,7 +121,7 @@ func main() {
 
 	port := os.Getenv("PORT")
 	if port == "" {
-		port = "8080"
+		port = "20002"
 	}
 
 	// Enforce a cap on concurrent OCR-bound conversions (default 4).

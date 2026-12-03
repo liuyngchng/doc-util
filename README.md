@@ -197,26 +197,26 @@ Server 提供三个接口，支持 PDF 和 DOCX 输入：
 
 ```bash
 # 启动服务
-PORT=8080 ./doc-util
+PORT=20002 ./doc-util
 
 # 截图版 DOCX
-curl -X POST http://localhost:8080/convert/image \
+curl -X POST http://localhost:20002/convert/image \
   -F "file=@input.pdf" \
   -o output.docx
 
 # 截图版 DOCX（带热词标注）
-curl -X POST http://localhost:8080/convert/image \
+curl -X POST http://localhost:20002/convert/image \
   -F "file=@input.pdf" \
   -F "hotwords=关键词1,关键词2,关键词3" \
   -o output.docx
 
 # 文字版 DOCX
-curl -X POST http://localhost:8080/convert/text \
+curl -X POST http://localhost:20002/convert/text \
   -F "file=@input.pdf" \
   -o output.text.docx
 
 # 纯文本提取（返回 JSON，含 OCR 置信度）
-curl -X POST http://localhost:8080/extract/txt \
+curl -X POST http://localhost:20002/extract/txt \
   -F "file=@input.pdf"
 ```
 
@@ -369,7 +369,7 @@ cd docutil-linux-amd64/
 直接运行 Docker 镜像：
 
 ```bash
-docker run -p 8080:8080 doc-util:1.0.0
+docker run -p 20002:20002 doc-util:1.0.0
 ```
 
 ### MCP Server

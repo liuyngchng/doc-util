@@ -9,7 +9,7 @@
 #     .
 #
 # Run:
-#   docker run -d --rm --name doc-util -p 8443:8080 \
+#   docker run -d --rm --name doc-util -p 8443:20002 \
 #     -v $(pwd)/logs:/app/logs \
 #     doc-util:$(cat VERSION)
 # ================================================================
@@ -60,12 +60,12 @@ COPY dist/cert.pem dist/key.pem /app/
 ENV TLS_CERT_FILE=/app/cert.pem
 ENV TLS_KEY_FILE=/app/key.pem
 
-ENV PORT=8080
+ENV PORT=20002
 ENV LOG_DIR=/app/logs
 ENV CACHE_DB=/app/cache/cache.db
 ENV CACHE_MAX_MB=2048
 ENV CACHE_TTL_HOURS=168
 
 VOLUME ["/app/logs", "/app/cache"]
-EXPOSE 8080
+EXPOSE 20002
 ENTRYPOINT ["/app/doc-util"]

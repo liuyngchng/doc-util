@@ -1,6 +1,7 @@
 package pdf
 
 import (
+	"context"
 	"fmt"
 
 	"docutil/internal/doc"
@@ -9,14 +10,16 @@ import (
 	"github.com/gen2brain/go-fitz"
 )
 
-// ExtractText processes a PDF, DOCX, or legacy .doc file and returns its full
-// text content. For image-only pages (scanned PDFs, DOCX embedded images), OCR
-// is used.  The file type is auto-detected from the magic bytes; the filename
-// is not used.
+// ExtractText processes a PDF, DOCX, legacy .doc, or standalone image file and
+// returns its full text content. For image-only pages (scanned PDFs, DOCX
+// embedded images) OCR is used.  The file type is auto-detected from the magic
+// bytes; the filename is not used.
 //
 // Legacy .doc (OLE2 Compound Document) files are converted to .docx via
 // LibreOffice headless (soffice) before extraction.  Requires libreoffice-writer
 // to be installed on the system.
+//
+// Standalone images (PNG/JPEG/BMP/GIF/TIFF/WebP, …) are OCR'd directly.
 //
 // Known limitations:
 //   - PDF: go-fitz does not expose page-level embedded-image extraction.
@@ -25,14 +28,17 @@ import (
 //     Embedded images on pages that *also* have a text layer are ignored.
 //   - DOCX: only the main document body (word/document.xml) is processed.
 //     Headers, footers, footnotes, and text boxes are not extracted.
-func ExtractText(path string) (*doc.ExtractResult, error) {
+func ExtractText(ctx context.Context, path string) (*doc.ExtractResult, error) {
 	if doc.IsDocx(path) {
-		return doc.ExtractDocxText(path)
+		return doc.ExtractDocxText(ctx, path)
 	}
 	if doc.IsOLE2File(path) {
-		return doc.ExtractOLE2Text(path)
+		return doc.ExtractOLE2Text(ctx, path)
 	}
-	return extractPDFText(path)
+	if doc.IsImage(path) {
+		return doc.ExtractImageText(ctx, path)
+	}
+	return extractPDFText(ctx, path)
 }
 
 // ── PDF text extraction ───────────────────────────────────────────────────────
@@ -43,7 +49,7 @@ func ExtractText(path string) (*doc.ExtractResult, error) {
 //
 // Seal detection runs on every page regardless of the text layer, because
 // seals (stamps) are graphical and do not appear in MuPDF's text output.
-func extractPDFText(path string) (*doc.ExtractResult, error) {
+func extractPDFText(ctx context.Context, path string) (*doc.ExtractResult, error) {
 	fd, err := fitz.New(path)
 	if err != nil {
 		return nil, fmt.Errorf("open PDF: %w", err)
@@ -88,7 +94,7 @@ func extractPDFText(path string) (*doc.ExtractResult, error) {
 				defer ocrEngine.Release()
 			}
 
-			ocrLines, conf := doc.RunOCRPageWithConfidence(ocrEngine, img)
+			ocrLines, conf := doc.RunOCRPageWithConfidence(ctx, ocrEngine, img)
 			tr.AddOCR(ocrLines, conf)
 		}
 
@@ -102,7 +108,7 @@ func extractPDFText(path string) (*doc.ExtractResult, error) {
 			}
 		}
 		if ocrEngine != nil {
-			sealTexts := doc.RunSealDetection(&sealDetector, ocrEngine, img)
+			sealTexts := doc.RunSealDetection(ctx, &sealDetector, ocrEngine, img)
 			tr.AddSeal(sealTexts)
 		}
 

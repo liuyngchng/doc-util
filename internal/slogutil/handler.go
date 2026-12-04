@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"docutil/internal/taskid"
 )
 
 // NewHandler returns a slog.Handler that writes text log entries in the format:
@@ -52,7 +54,7 @@ func (h *customHandler) WithGroup(name string) slog.Handler {
 	return h
 }
 
-func (h *customHandler) Handle(_ context.Context, r slog.Record) error {
+func (h *customHandler) Handle(ctx context.Context, r slog.Record) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -62,6 +64,12 @@ func (h *customHandler) Handle(_ context.Context, r slog.Record) error {
 	buf = r.Time.Local().AppendFormat(buf, "2006-01-02 15:04:05.000")
 	buf = append(buf, " level="...)
 	buf = append(buf, r.Level.String()...)
+
+	// task_id, when present in the context.
+	if id := taskid.FromContext(ctx); id != "" {
+		buf = append(buf, " task_id="...)
+		buf = appendString(buf, id)
+	}
 
 	// msg
 	buf = append(buf, " msg="...)

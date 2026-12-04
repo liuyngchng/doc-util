@@ -2,6 +2,7 @@ package doc
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"image/draw"
@@ -44,6 +45,12 @@ func ConvertImage(imgPath string, mode ConvertMode, progressFn func(float64)) (s
 // hotword annotation. For image files, hotwords require OCR to locate text
 // positions on the image.
 func ConvertImageWithHotwords(imgPath string, mode ConvertMode, hotwords []string, progressFn func(float64)) (string, error) {
+	return ConvertImageWithHotwordsContext(context.Background(), imgPath, mode, hotwords, progressFn)
+}
+
+// ConvertImageWithHotwordsContext is like ConvertImageWithHotwords but accepts a
+// context for log correlation (task_id).
+func ConvertImageWithHotwordsContext(ctx context.Context, imgPath string, mode ConvertMode, hotwords []string, progressFn func(float64)) (string, error) {
 	rgba, err := loadImage(imgPath)
 	if err != nil {
 		return "", err
@@ -53,7 +60,7 @@ func ConvertImageWithHotwords(imgPath string, mode ConvertMode, hotwords []strin
 	case ModeImage:
 		// Annotate hotwords on the image (using OCR for text position).
 		if len(hotwords) > 0 {
-			AnnotateImageWithOCR(rgba, hotwords)
+			AnnotateImageWithOCR(ctx, rgba, hotwords)
 		}
 
 		jpgData, w, h, err := EncodeJPEG(rgba)
@@ -79,7 +86,7 @@ func ConvertImageWithHotwords(imgPath string, mode ConvertMode, hotwords []strin
 		defer ocrEngine.Release()
 
 		db := &TextDocxBuilder{}
-		db.AddPage(RunOCRPage(ocrEngine, rgba))
+		db.AddPage(RunOCRPage(ctx, ocrEngine, rgba))
 
 		docxPath := TextOutputPath(imgPath)
 		if err := SaveTextDocx(docxPath, db); err != nil {
@@ -127,7 +134,7 @@ func TextOutputPath(pdfPath string) string {
 // AnnotateImageWithOCR runs OCR with bounding boxes and draws underlines for
 // hotword matches. If no engine is provided, one is created and released
 // internally.
-func AnnotateImageWithOCR(rgba *image.RGBA, hotwords []string, engine ...*ocr.Engine) {
+func AnnotateImageWithOCR(ctx context.Context, rgba *image.RGBA, hotwords []string, engine ...*ocr.Engine) {
 	var eng *ocr.Engine
 	if len(engine) > 0 && engine[0] != nil {
 		eng = engine[0]

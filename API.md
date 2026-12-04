@@ -154,7 +154,7 @@ POST /extract/txt
 Content-Type: multipart/form-data
 ```
 
-接收 PDF、DOCX 或旧版 Word `.doc` 文件，返回其中全部文本及 OCR 置信度（JSON）。文件类型根据 magic bytes 自动识别，不依赖文件名。图片中的文字会通过 OCR 提取。
+接收 PDF、DOCX、旧版 Word `.doc` 或独立图片文件，返回其中全部文本及 OCR 置信度（JSON）。文件类型根据 magic bytes 自动识别，不依赖文件名。图片中的文字会通过 OCR 提取。
 
 #### 输入格式支持
 
@@ -163,6 +163,7 @@ Content-Type: multipart/form-data
 | PDF | `.pdf` | `%PDF` magic | MuPDF 文字层提取 + 扫描页 OCR 渲染 |
 | DOCX | `.docx` | `PK` ZIP magic + `word/document.xml` | 解析正文文本 + 内嵌图片 OCR |
 | .doc | `.doc` | OLE2 Compound Document magic (`D0 CF 11 E0`) | LibreOffice headless → DOCX → 提取文本 |
+| 图片 | `.png` `.jpg` `.jpeg` `.bmp` `.gif` `.tiff` `.tif` `.webp` | `image.DecodeConfig` 可解码 | 整图 OCR + 印章检测 |
 
 其他格式（如 `.odt`、`.xls` 等）不会被识别，直接走 PDF 分支，MuPDF 打开失败返回错误。
 
@@ -170,7 +171,7 @@ Content-Type: multipart/form-data
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `file` | file | 是 | 要提取的 PDF / DOCX / .doc 文件，最大 64 MB |
+| `file` | file | 是 | 要提取的 PDF / DOCX / .doc / 图片文件，最大 64 MB |
 
 **成功响应**
 
@@ -198,6 +199,7 @@ Content-Type: application/json; charset=utf-8
 - 使用 PP-OCRv4 印章检测模型（`models/seal_det/inference.onnx`），检测页面中的圆形/椭圆形印章区域，然后对印章区域做 OCR 提取文字。
 - **PDF**：所有页面都做印章检测（印章是图形元素，MuPDF 文字提取无法获取）。有文字层的页面也会渲染为图片来检测印章。
 - **DOCX / .doc**：仅对内嵌图片做印章检测。
+- **图片**：整图做印章检测。
 - 若 OCR 模型或印章检测模型未部署，`seal_text` 返回空数组 `[]`、`has_seal` 为 `false`。
 
 #### 置信度说明
@@ -211,12 +213,14 @@ Content-Type: application/json; charset=utf-8
 - **PDF**：优先用 MuPDF 提取文字层；纯扫描页（无文字层）渲染为图片后 OCR。**所有页面**（无论有无文字层）都会渲染为图片做印章检测。
 - **DOCX**：解析正文文本，并对内嵌图片逐张 OCR，按文档顺序合并返回。
 - **.doc**：先调用 LibreOffice headless（`soffice --headless --convert-to docx`）转为 DOCX，再按 DOCX 流程提取；单次转换超时 60s。需要 Docker 镜像安装 `libreoffice-writer-nogui`。
+- **图片**：整张图片作为单页 OCR，同时做印章检测。
 
 #### 已知限制
 
 - **PDF 内嵌图片**：go-fitz 不暴露「提取页内嵌图片」的 API，因此「既有文字层又嵌了图片」的页面，只提取文字层，页内图片不会被单独 OCR；纯图片页（无文字层）会整页渲染后 OCR。
 - **DOCX**：仅处理正文 `word/document.xml` 与 `word/media/` 内嵌图片，不含页眉、页脚、脚注、文本框；无法解码的图片格式（如 EMF/WMF）会被跳过。
 - **.doc**：依赖 LibreOffice 转换质量，复杂排版（表格、多栏、嵌入对象）可能有差异。LibreOffice 未安装时返回 500 错误。
+- **图片**：仅识别可解码的位图格式；SVG 等矢量格式需先转为位图。图片大小受上传限制（64 MB）。
 - **印章检测**：仅检测圆形/椭圆形的印章区域并提取其文字，不判断印章类型（如「公章」「合同章」「财务章」）；印章文字识别依赖 OCR 模型，识别精度受印章颜色（红章在灰度/彩色渲染下的对比度）影响。
 
 ---

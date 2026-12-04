@@ -36,6 +36,7 @@ import (
 	"docutil/internal/ocr"
 	"docutil/internal/pdf"
 	"docutil/internal/slogutil"
+	"docutil/internal/taskid"
 )
 
 // resultCache is the process-wide result cache. It is initialised in main and
@@ -217,8 +218,16 @@ func maxConcurrentConversions() int {
 func withLogging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		id := taskid.New()
+		ctx := taskid.WithValue(r.Context(), id)
+		r = r.WithContext(ctx)
+
+		// Expose the task id to the client so it can correlate its request
+		// with the server logs and the response body.
+		w.Header().Set("X-Task-Id", id)
+
 		next.ServeHTTP(w, r)
-		slog.Info("request",
+		slog.InfoContext(ctx, "request",
 			"method", r.Method,
 			"path", r.URL.Path,
 			"remote", r.RemoteAddr,
@@ -253,39 +262,42 @@ func limit(n int, next http.HandlerFunc) http.HandlerFunc {
 func handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if _, err := w.Write([]byte(`{"status":"ok"}`)); err != nil {
-		slog.Warn("health response write failed", "error", err)
+		slog.WarnContext(r.Context(), "health response write failed", "error", err)
 	}
 }
 
 func handleCacheClear(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	before := resultCache.TotalBytes()
 	if err := resultCache.Clear(); err != nil {
-		slog.Error("cache clear failed", "size_before_bytes", before, "error", err)
+		slog.ErrorContext(ctx, "cache clear failed", "size_before_bytes", before, "error", err)
 		http.Error(w, "cache clear failed", http.StatusInternalServerError)
 		return
 	}
-	slog.Info("cache cleared",
+	slog.InfoContext(ctx, "cache cleared",
 		"size_before_bytes", before,
 		"size_after_bytes", resultCache.TotalBytes(),
 	)
 	w.Header().Set("Content-Type", "application/json")
 	if _, err := w.Write([]byte(`{"status":"cleared"}`)); err != nil {
-		slog.Warn("cache clear response write failed", "error", err)
+		slog.WarnContext(ctx, "cache clear response write failed", "error", err)
 	}
 }
 
 func handleConvertImage(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	hotwords := doc.ParseHotwords(r.FormValue("hotwords"))
-	slog.Info("conversion started with hotwords", "hotwords_count", len(hotwords), "hotwords", hotwords)
+	slog.InfoContext(ctx, "conversion started with hotwords", "hotwords_count", len(hotwords), "hotwords", hotwords)
 	convertAndServe(w, r, doc.ModeImage, hotwords)
 }
 
 func handleConvertText(w http.ResponseWriter, r *http.Request) {
-	slog.Info("text conversion started")
+	slog.InfoContext(r.Context(), "text conversion started")
 	convertAndServe(w, r, doc.ModeText, nil)
 }
 
 func handleConvertDoc(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	docTmp, headerFilename, fileHash, err := saveUpload(w, r)
 	if err != nil {
 		return
@@ -294,7 +306,7 @@ func handleConvertDoc(w http.ResponseWriter, r *http.Request) {
 
 	// Validate file type: only OLE2 (.doc) files accepted.
 	if !doc.IsOLE2File(docTmp) {
-		slog.Warn("unsupported file type for /convert/doc", "filename", headerFilename)
+		slog.WarnContext(ctx, "unsupported file type for /convert/doc", "filename", headerFilename)
 		http.Error(w, "unsupported file type: only .doc (OLE2) files are accepted for /convert/doc", http.StatusBadRequest)
 		return
 	}
@@ -302,17 +314,17 @@ func handleConvertDoc(w http.ResponseWriter, r *http.Request) {
 	// Cache hit: return the previously generated .docx without re-running
 	// LibreOffice.
 	if data, ok := resultCache.Get(cache.BucketDoc, fileHash); ok {
-		slog.Info("doc conversion cache hit", "filename", headerFilename, "cache_key", shortKey(fileHash))
-		serveDocxBytes(w, data, docxFilename(headerFilename, doc.ModeImage))
+		slog.InfoContext(ctx, "doc conversion cache hit", "filename", headerFilename, "cache_key", shortKey(fileHash))
+		serveDocxBytes(ctx, w, data, docxFilename(headerFilename, doc.ModeImage))
 		return
 	}
 
-	slog.Info("doc conversion started", "filename", headerFilename)
+	slog.InfoContext(ctx, "doc conversion started", "filename", headerFilename)
 
 	start := time.Now()
-	docxPath, cleanup, err := doc.ConvertOLE2ToDocx(docTmp)
+	docxPath, cleanup, err := doc.ConvertOLE2ToDocx(ctx, docTmp)
 	if err != nil {
-		slog.Error("doc conversion failed",
+		slog.ErrorContext(ctx, "doc conversion failed",
 			"filename", headerFilename,
 			"error", err,
 			"duration_ms", time.Since(start).Milliseconds(),
@@ -323,7 +335,7 @@ func handleConvertDoc(w http.ResponseWriter, r *http.Request) {
 	defer cleanup()
 	defer os.Remove(docxPath)
 
-	slog.Info("doc conversion done",
+	slog.InfoContext(ctx, "doc conversion done",
 		"filename", headerFilename,
 		"output", filepath.Base(docxPath),
 		"duration_ms", time.Since(start).Milliseconds(),
@@ -331,18 +343,19 @@ func handleConvertDoc(w http.ResponseWriter, r *http.Request) {
 
 	docxData, err := os.ReadFile(docxPath)
 	if err != nil {
-		slog.Error("read result failed", "error", err)
+		slog.ErrorContext(ctx, "read result failed", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 	if err := resultCache.Put(cache.BucketDoc, fileHash, docxData); err != nil {
-		slog.Warn("cache put failed", "bucket", cache.BucketDoc, "error", err)
+		slog.WarnContext(ctx, "cache put failed", "bucket", cache.BucketDoc, "error", err)
 	}
 
-	serveDocxBytes(w, docxData, docxFilename(headerFilename, doc.ModeImage))
+	serveDocxBytes(ctx, w, docxData, docxFilename(headerFilename, doc.ModeImage))
 }
 
 func handleExtractTxt(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	pdfTmp, filename, fileHash, err := saveUpload(w, r)
 	if err != nil {
 		return
@@ -351,20 +364,34 @@ func handleExtractTxt(w http.ResponseWriter, r *http.Request) {
 
 	// Cache hit: return the stored JSON without re-extracting.
 	if data, ok := resultCache.Get(cache.BucketExtract, fileHash); ok {
-		slog.Info("extract text cache hit", "filename", filename, "cache_key", shortKey(fileHash))
+		textChars, ocrConf := extractStatsFromCache(data)
+		slog.InfoContext(ctx, "extract text cache hit",
+			"filename", filename,
+			"cache_key", shortKey(fileHash),
+			"text_chars", textChars,
+			"ocr_confidence", ocrConf,
+		)
+
+		// Inject this request's task_id into the response without mutating the
+		// cached payload.
+		data, err = injectTaskID(data, taskid.FromContext(ctx))
+		if err != nil {
+			slog.WarnContext(ctx, "inject task_id into cached extract result failed", "error", err)
+		}
+
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		if _, err := w.Write(data); err != nil {
-			slog.Warn("extract text cache write failed", "error", err)
+			slog.WarnContext(ctx, "extract text cache write failed", "error", err)
 		}
 		return
 	}
 
-	slog.Info("extract text started", "filename", filename)
+	slog.InfoContext(ctx, "extract text started", "filename", filename)
 
 	start := time.Now()
-	result, err := pdf.ExtractText(pdfTmp)
+	result, err := pdf.ExtractText(ctx, pdfTmp)
 	if err != nil {
-		slog.Error("extract text failed",
+		slog.ErrorContext(ctx, "extract text failed",
 			"filename", filename,
 			"error", err,
 			"duration_ms", time.Since(start).Milliseconds(),
@@ -373,7 +400,7 @@ func handleExtractTxt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	slog.Info("extract text done",
+	slog.InfoContext(ctx, "extract text done",
 		"filename", filename,
 		"text_chars", len([]rune(result.Text)),
 		"ocr_confidence", result.OCRConfidence,
@@ -382,21 +409,28 @@ func handleExtractTxt(w http.ResponseWriter, r *http.Request) {
 
 	data, err := json.Marshal(result)
 	if err != nil {
-		slog.Error("marshal extract result failed", "error", err)
+		slog.ErrorContext(ctx, "marshal extract result failed", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 	if err := resultCache.Put(cache.BucketExtract, fileHash, data); err != nil {
-		slog.Warn("cache put failed", "bucket", cache.BucketExtract, "error", err)
+		slog.WarnContext(ctx, "cache put failed", "bucket", cache.BucketExtract, "error", err)
+	}
+
+	// Inject task_id into the JSON response without mutating the cached payload.
+	data, err = injectTaskID(data, taskid.FromContext(ctx))
+	if err != nil {
+		slog.WarnContext(ctx, "inject task_id into extract result failed", "error", err)
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if _, err := w.Write(data); err != nil {
-		slog.Warn("extract text write failed", "error", err)
+		slog.WarnContext(ctx, "extract text write failed", "error", err)
 	}
 }
 
 func convertAndServe(w http.ResponseWriter, r *http.Request, mode doc.ConvertMode, hotwords []string) {
+	ctx := r.Context()
 	pdfTmp, headerFilename, fileHash, err := saveUpload(w, r)
 	if err != nil {
 		return
@@ -405,7 +439,7 @@ func convertAndServe(w http.ResponseWriter, r *http.Request, mode doc.ConvertMod
 
 	// Validate file type: /convert/image and /convert/text require PDF.
 	if !isPDFFile(pdfTmp) {
-		slog.Warn("unsupported file type for conversion", "filename", headerFilename)
+		slog.WarnContext(ctx, "unsupported file type for conversion", "filename", headerFilename)
 		http.Error(w, "unsupported file type: only PDF files are accepted for /convert/image and /convert/text", http.StatusBadRequest)
 		return
 	}
@@ -414,16 +448,16 @@ func convertAndServe(w http.ResponseWriter, r *http.Request, mode doc.ConvertMod
 
 	// Cache hit: return the previously generated .docx without re-converting.
 	if data, ok := resultCache.Get(bucket, key); ok {
-		slog.Info("conversion cache hit",
+		slog.InfoContext(ctx, "conversion cache hit",
 			"filename", headerFilename,
 			"mode", mode,
 			"cache_key", shortKey(key),
 		)
-		serveDocxBytes(w, data, docxFilename(headerFilename, mode))
+		serveDocxBytes(ctx, w, data, docxFilename(headerFilename, mode))
 		return
 	}
 
-	slog.Info("conversion started",
+	slog.InfoContext(ctx, "conversion started",
 		"filename", headerFilename,
 		"mode", mode,
 	)
@@ -432,14 +466,14 @@ func convertAndServe(w http.ResponseWriter, r *http.Request, mode doc.ConvertMod
 	convStart := time.Now()
 	var docxPath string
 	if len(hotwords) > 0 && mode == doc.ModeImage {
-		docxPath, err = pdf.ConvertWithHotwords(pdfTmp, mode, hotwords, func(pct float64) {})
+		docxPath, err = pdf.ConvertContext(ctx, pdfTmp, mode, hotwords, func(pct float64) {})
 	} else {
-		docxPath, err = pdf.Convert(pdfTmp, mode, func(pct float64) {})
+		docxPath, err = pdf.ConvertContext(ctx, pdfTmp, mode, nil, func(pct float64) {})
 	}
 	convDuration := time.Since(convStart)
 
 	if err != nil {
-		slog.Error("conversion failed",
+		slog.ErrorContext(ctx, "conversion failed",
 			"filename", headerFilename,
 			"error", err,
 			"duration_ms", convDuration.Milliseconds(),
@@ -450,7 +484,7 @@ func convertAndServe(w http.ResponseWriter, r *http.Request, mode doc.ConvertMod
 	}
 	defer os.Remove(docxPath)
 
-	slog.Info("conversion done",
+	slog.InfoContext(ctx, "conversion done",
 		"filename", headerFilename,
 		"output", filepath.Base(docxPath),
 		"duration_ms", convDuration.Milliseconds(),
@@ -459,15 +493,15 @@ func convertAndServe(w http.ResponseWriter, r *http.Request, mode doc.ConvertMod
 
 	docxData, err := os.ReadFile(docxPath)
 	if err != nil {
-		slog.Error("read result failed", "error", err)
+		slog.ErrorContext(ctx, "read result failed", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 	if err := resultCache.Put(bucket, key, docxData); err != nil {
-		slog.Warn("cache put failed", "bucket", bucket, "error", err)
+		slog.WarnContext(ctx, "cache put failed", "bucket", bucket, "error", err)
 	}
 
-	serveDocxBytes(w, docxData, docxFilename(headerFilename, mode))
+	serveDocxBytes(ctx, w, docxData, docxFilename(headerFilename, mode))
 }
 
 // convertCacheKey returns the (bucket, key) pair for a PDF conversion. Image
@@ -514,12 +548,50 @@ func shortKey(key []byte) string {
 	return hex.EncodeToString(sum[:4])
 }
 
+// injectTaskID adds a top-level "task_id" field to a JSON object byte slice
+// without mutating the original (which may be cached).  It returns the input
+// unchanged on a non-nil error.
+func injectTaskID(data []byte, id string) ([]byte, error) {
+	if id == "" {
+		return data, nil
+	}
+
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return data, err
+	}
+	if obj == nil {
+		obj = make(map[string]json.RawMessage)
+	}
+	obj["task_id"] = json.RawMessage(strconv.Quote(id))
+
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return data, err
+	}
+	return out, nil
+}
+
+// extractStatsFromCache parses a cached /extract/txt JSON payload and returns
+// its text length (in runes) and OCR confidence for logging.  On parse failure
+// it returns -1, -1 so the cache-hit log line is still emitted.
+func extractStatsFromCache(data []byte) (textChars int, ocrConf float64) {
+	var result struct {
+		Text          string  `json:"text"`
+		OCRConfidence float64 `json:"ocr_confidence"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return -1, -1
+	}
+	return len([]rune(result.Text)), result.OCRConfidence
+}
+
 // serveDocxBytes writes a DOCX payload with the appropriate headers.
-func serveDocxBytes(w http.ResponseWriter, data []byte, filename string) {
+func serveDocxBytes(ctx context.Context, w http.ResponseWriter, data []byte, filename string) {
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	if _, err := w.Write(data); err != nil {
-		slog.Warn("stream response interrupted", "error", err)
+		slog.WarnContext(ctx, "stream response interrupted", "error", err)
 	}
 }
 
@@ -528,9 +600,10 @@ func serveDocxBytes(w http.ResponseWriter, data []byte, filename string) {
 // On success it returns the temp file path, original filename, and hash.
 // On error it writes the HTTP error and returns a non-nil err.
 func saveUpload(w http.ResponseWriter, r *http.Request) (tmpPath, filename string, fileHash []byte, err error) {
+	ctx := r.Context()
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		slog.Warn("parse multipart failed", "error", err)
+		slog.WarnContext(ctx, "parse multipart failed", "error", err)
 		http.Error(w, fmt.Sprintf("failed to parse form: %v", err), http.StatusBadRequest)
 		return "", "", nil, err
 	}
@@ -538,7 +611,7 @@ func saveUpload(w http.ResponseWriter, r *http.Request) (tmpPath, filename strin
 
 	file, header, err := r.FormFile("file")
 	if err != nil {
-		slog.Warn("missing file field", "error", err)
+		slog.WarnContext(ctx, "missing file field", "error", err)
 		http.Error(w, "missing file field", http.StatusBadRequest)
 		return "", "", nil, err
 	}
@@ -551,7 +624,7 @@ func saveUpload(w http.ResponseWriter, r *http.Request) (tmpPath, filename strin
 	}
 	tmp, err := os.CreateTemp("", "docutil-*"+ext)
 	if err != nil {
-		slog.Error("create temp file failed", "error", err)
+		slog.ErrorContext(ctx, "create temp file failed", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return "", "", nil, err
 	}
@@ -560,13 +633,13 @@ func saveUpload(w http.ResponseWriter, r *http.Request) (tmpPath, filename strin
 	if _, err := io.Copy(io.MultiWriter(tmp, hasher), file); err != nil {
 		tmp.Close()
 		os.Remove(tmp.Name())
-		slog.Error("write temp file failed", "error", err)
+		slog.ErrorContext(ctx, "write temp file failed", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return "", "", nil, err
 	}
 	tmp.Close()
 
-	slog.Info("upload saved",
+	slog.InfoContext(ctx, "upload saved",
 		"filename", header.Filename,
 		"size_bytes", header.Size,
 		"sha256", hex.EncodeToString(hasher.Sum(nil)),
@@ -578,7 +651,7 @@ func saveUpload(w http.ResponseWriter, r *http.Request) (tmpPath, filename strin
 	// extension, which is a common source of confusing downstream failures.
 	if implied := extensionImpliesKind(header.Filename); implied != "" {
 		if kind := detectContentKind(tmp.Name()); kind != implied {
-			slog.Warn("upload content type does not match filename extension",
+			slog.WarnContext(ctx, "upload content type does not match filename extension",
 				"filename", header.Filename,
 				"extension_says", implied,
 				"content_is", kind,

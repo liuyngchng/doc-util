@@ -87,11 +87,11 @@ func convertToImage(ctx context.Context, fd *fitz.Document, pdfPath string, numP
 					ocrEngine, err = doc.InitOCREngine()
 					if err != nil {
 						// OCR unavailable — skip annotation for this page.
-						slog.Warn("OCR not available for hotword annotation", "page", i+1, "error", err)
+						slog.WarnContext(ctx, "OCR not available for hotword annotation", "page", i+1, "error", err)
 					}
 				}
 				if ocrEngine != nil {
-					doc.AnnotateImageWithOCR(img, hotwords, ocrEngine)
+					doc.AnnotateImageWithOCR(ctx, img, hotwords, ocrEngine)
 				}
 			}
 		}
@@ -188,7 +188,7 @@ func convertToText(ctx context.Context, fd *fitz.Document, pdfPath string, numPa
 				return "", fmt.Errorf("render page %d for OCR: %w", i+1, err)
 			}
 
-			ocrTexts := doc.RunOCRPage(ocrEngine, img)
+			ocrTexts := doc.RunOCRPage(ctx, ocrEngine, img)
 			db.AddPage(ocrTexts)
 		}
 

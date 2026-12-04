@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"image"
 	"io"
 	"log/slog"
 	"os"
@@ -94,6 +95,20 @@ func IsOLE2File(path string) bool {
 	return bytes.Equal(magic[:], []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1})
 }
 
+// IsImage returns true when path contains a decodable image.  Detection is by
+// content (image.DecodeConfig), not filename extension, so files with a wrong
+// or missing extension are still recognised.
+func IsImage(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	_, _, err = image.DecodeConfig(f)
+	return err == nil
+}
+
 // ── ConfTracker ───────────────────────────────────────────────────────────────
 
 // ConfTracker accumulates text and weighted confidence for a document.
@@ -170,7 +185,7 @@ type DocxSegment struct {
 
 // ExtractDocxText extracts text from a DOCX by reading the main document
 // body and OCR-ing any embedded images in document order.
-func ExtractDocxText(path string) (*ExtractResult, error) {
+func ExtractDocxText(ctx context.Context, path string) (*ExtractResult, error) {
 	zr, err := zip.OpenReader(path)
 	if err != nil {
 		return nil, fmt.Errorf("open DOCX: %w", err)
@@ -220,15 +235,15 @@ func ExtractDocxText(path string) (*ExtractResult, error) {
 
 		mediaPath, ok := relTargets[seg.Image]
 		if !ok {
-			slog.Warn("docx image relationship not found", "rId", seg.Image)
+			slog.WarnContext(ctx, "docx image relationship not found", "rId", seg.Image)
 			continue
 		}
 
-		ocrLines, conf, sealTexts, err := ocrImageWithSealFromZip(zr, mediaPath, &ocrEngine, &sealDetector)
+		ocrLines, conf, sealTexts, err := ocrImageWithSealFromZip(ctx, zr, mediaPath, &ocrEngine, &sealDetector)
 		if err != nil {
 			// Skip images that cannot be decoded (e.g. EMF/WMF)
 			// or produced no text and no seals.
-			slog.Warn("docx image OCR skipped", "media", mediaPath, "error", err)
+			slog.WarnContext(ctx, "docx image OCR skipped", "media", mediaPath, "error", err)
 			continue
 		}
 		tr.AddOCR(ocrLines, conf)
@@ -410,7 +425,7 @@ func sofficePath() string {
 // ConvertOLE2ToDocx converts a legacy Office file (.doc) to .docx using
 // LibreOffice headless. It returns the path to the generated .docx file and a
 // cleanup function that removes both the file and its containing temp directory.
-func ConvertOLE2ToDocx(srcPath string) (docxPath string, cleanup func(), _ error) {
+func ConvertOLE2ToDocx(ctx context.Context, srcPath string) (docxPath string, cleanup func(), _ error) {
 	soffice := sofficePath()
 	if _, err := os.Stat(soffice); err != nil {
 		return "", nil, fmt.Errorf("libreoffice not found at %s (set SOFFICE_PATH to its location): %w", soffice, err)
@@ -422,7 +437,7 @@ func ConvertOLE2ToDocx(srcPath string) (docxPath string, cleanup func(), _ error
 	}
 	cleanup = func() { os.RemoveAll(outDir) }
 
-	ctx, cancel := context.WithTimeout(context.Background(), sofficeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, sofficeTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, soffice,
@@ -450,21 +465,55 @@ func ConvertOLE2ToDocx(srcPath string) (docxPath string, cleanup func(), _ error
 		return "", nil, fmt.Errorf("libreoffice produced no .docx output (output: %s)", strings.TrimSpace(string(out)))
 	}
 
-	slog.Info("libreoffice converted legacy document", "src", base, "out", filepath.Base(docxPath))
+	slog.InfoContext(ctx, "libreoffice converted legacy document", "src", base, "out", filepath.Base(docxPath))
 	return docxPath, cleanup, nil
 }
 
 // ExtractOLE2Text converts a legacy Office file (.doc) to .docx via
 // LibreOffice headless, then extracts text from the result.  All temporary files
 // are cleaned up before return.
-func ExtractOLE2Text(path string) (*ExtractResult, error) {
-	docxTmp, cleanup, err := ConvertOLE2ToDocx(path)
+func ExtractOLE2Text(ctx context.Context, path string) (*ExtractResult, error) {
+	docxTmp, cleanup, err := ConvertOLE2ToDocx(ctx, path)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
 
-	return ExtractDocxText(docxTmp)
+	return ExtractDocxText(ctx, docxTmp)
+}
+
+// ── Standalone image extraction ────────────────────────────────────────────────
+
+// ExtractImageText runs OCR + seal detection on a standalone image file and
+// returns the result in the same shape as document extraction.
+func ExtractImageText(ctx context.Context, path string) (*ExtractResult, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read image: %w", err)
+	}
+
+	var ocrEngine *ocr.Engine
+	var sealDetector *ocr.SealDetector
+	defer func() {
+		if ocrEngine != nil {
+			ocrEngine.Release()
+		}
+		if sealDetector != nil {
+			sealDetector.Release()
+		}
+	}()
+
+	lines, conf, sealTexts, err := OCRImageBytesWithSeal(ctx, data, &ocrEngine, &sealDetector)
+	if err != nil {
+		return nil, err
+	}
+
+	tr := &ConfTracker{}
+	tr.AddOCR(lines, conf)
+	if len(sealTexts) > 0 {
+		tr.AddSeal(sealTexts)
+	}
+	return tr.Result(), nil
 }
 
 // ── Zip helpers ───────────────────────────────────────────────────────────────
@@ -485,7 +534,7 @@ func OpenZipFile(zr *zip.ReadCloser, name string) (io.ReadCloser, error) {
 // RGBA, runs OCR and seal detection on it. enginePtr and sealPtr are
 // lazily-initialised. Returns cleaned text lines, average confidence, and
 // any seal texts detected.
-func ocrImageWithSealFromZip(zr *zip.ReadCloser, mediaPath string, enginePtr **ocr.Engine, sealPtr **ocr.SealDetector) ([]string, float64, []string, error) {
+func ocrImageWithSealFromZip(ctx context.Context, zr *zip.ReadCloser, mediaPath string, enginePtr **ocr.Engine, sealPtr **ocr.SealDetector) ([]string, float64, []string, error) {
 	f, err := OpenZipFile(zr, mediaPath)
 	if err != nil {
 		return nil, 0, nil, err
@@ -497,5 +546,5 @@ func ocrImageWithSealFromZip(zr *zip.ReadCloser, mediaPath string, enginePtr **o
 		return nil, 0, nil, fmt.Errorf("read %s: %w", mediaPath, err)
 	}
 
-	return OCRImageBytesWithSeal(data, enginePtr, sealPtr)
+	return OCRImageBytesWithSeal(ctx, data, enginePtr, sealPtr)
 }

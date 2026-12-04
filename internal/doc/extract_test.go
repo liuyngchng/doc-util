@@ -158,6 +158,32 @@ func TestParseDocumentXMLMultipleRuns(t *testing.T) {
 	assertSegments(t, segs, want)
 }
 
+func TestParseDocumentXMLMultipleImagesInOneParagraph(t *testing.T) {
+	// Two images in the same paragraph must both be emitted, in document order.
+	xml := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+  xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <w:body>
+    <w:p>
+      <w:r><w:drawing><a:blip r:embed="rId2"/></w:drawing></w:r>
+      <w:r><w:drawing><a:blip r:embed="rId3"/></w:drawing></w:r>
+    </w:p>
+  </w:body>
+</w:document>`
+
+	segs, err := ParseDocumentXML(strings.NewReader(xml))
+	if err != nil {
+		t.Fatalf("ParseDocumentXML: %v", err)
+	}
+
+	want := []DocxSegment{
+		{Image: "rId2"},
+		{Image: "rId3"},
+	}
+	assertSegments(t, segs, want)
+}
+
 func TestParseDocumentXMLLineBreak(t *testing.T) {
 	// <w:br/> inside a run becomes a newline.
 	xml := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

@@ -220,6 +220,7 @@ func ExtractDocxText(path string) (*ExtractResult, error) {
 
 		mediaPath, ok := relTargets[seg.Image]
 		if !ok {
+			slog.Warn("docx image relationship not found", "rId", seg.Image)
 			continue
 		}
 
@@ -227,6 +228,7 @@ func ExtractDocxText(path string) (*ExtractResult, error) {
 		if err != nil {
 			// Skip images that cannot be decoded (e.g. EMF/WMF)
 			// or produced no text and no seals.
+			slog.Warn("docx image OCR skipped", "media", mediaPath, "error", err)
 			continue
 		}
 		tr.AddOCR(ocrLines, conf)
@@ -270,11 +272,35 @@ func ParseRels(zr *zip.ReadCloser) (map[string]string, error) {
 		return nil, fmt.Errorf("unmarshal %s: %w", relsFile, err)
 	}
 
+	// Resolve targets relative to the "word/" directory, mirroring the OPC
+	// relationship-resolution rules.  Relationship targets are URIs; for the
+	// common case of "media/image1.png" the target resolves to
+	// "word/media/image1.png" inside the package.  A leading "/" is an
+	// absolute package path and is used as-is (minus the slash).  External
+	// targets (starting with a scheme) are left untouched for the caller to
+	// handle.
 	out := make(map[string]string, len(rels.Rels))
 	for _, r := range rels.Rels {
-		out[r.ID] = r.Target
+		out[r.ID] = resolveRelsTarget(r.Target)
 	}
 	return out, nil
+}
+
+// resolveRelsTarget resolves a relationship target URI to a package-internal
+// zip entry path.
+func resolveRelsTarget(target string) string {
+	if target == "" {
+		return ""
+	}
+	// Scheme-qualified URI (http://, file://, etc.) — external, keep as-is.
+	if i := strings.IndexByte(target, ':'); i > 0 {
+		return target
+	}
+	target = filepath.ToSlash(filepath.FromSlash(target))
+	if strings.HasPrefix(target, "/") {
+		return strings.TrimLeft(target, "/")
+	}
+	return filepath.Join("word", target)
 }
 
 // ParseDocumentXML extracts text and image references from a DOCX
@@ -289,7 +315,7 @@ func ParseDocumentXML(r io.Reader) ([]DocxSegment, error) {
 
 	var segments []DocxSegment
 	var curText strings.Builder
-	var lastImageRID string
+	var imageRIDs []string
 	var inP, inT bool
 
 	for {
@@ -307,7 +333,7 @@ func ParseDocumentXML(r io.Reader) ([]DocxSegment, error) {
 			case t.Name.Space == nsW && t.Name.Local == "p":
 				// New paragraph.
 				curText.Reset()
-				lastImageRID = ""
+				imageRIDs = nil
 				inP = true
 
 			case t.Name.Space == nsW && t.Name.Local == "t":
@@ -324,7 +350,7 @@ func ParseDocumentXML(r io.Reader) ([]DocxSegment, error) {
 				if inP {
 					for _, attr := range t.Attr {
 						if attr.Name.Space == nsR && attr.Name.Local == "embed" {
-							lastImageRID = attr.Value
+							imageRIDs = append(imageRIDs, attr.Value)
 						}
 					}
 				}
@@ -334,7 +360,7 @@ func ParseDocumentXML(r io.Reader) ([]DocxSegment, error) {
 			switch {
 			case t.Name.Space == nsW && t.Name.Local == "p":
 				if inP {
-					FlushParagraph(&segments, &curText, lastImageRID)
+					FlushParagraph(&segments, &curText, imageRIDs)
 				}
 				inP = false
 				inT = false
@@ -353,15 +379,17 @@ func ParseDocumentXML(r io.Reader) ([]DocxSegment, error) {
 	return segments, nil
 }
 
-// FlushParagraph appends the accumulated paragraph content as one or two
-// segments (text first, then image) and clears the accumulator.
-func FlushParagraph(segments *[]DocxSegment, curText *strings.Builder, imageRID string) {
+// FlushParagraph appends the accumulated paragraph content as segments (text
+// first, then each image in document order) and clears the accumulator.
+func FlushParagraph(segments *[]DocxSegment, curText *strings.Builder, imageRIDs []string) {
 	if curText.Len() > 0 {
 		*segments = append(*segments, DocxSegment{Text: curText.String()})
 		curText.Reset()
 	}
-	if imageRID != "" {
-		*segments = append(*segments, DocxSegment{Image: imageRID})
+	for _, rid := range imageRIDs {
+		if rid != "" {
+			*segments = append(*segments, DocxSegment{Image: rid})
+		}
 	}
 }
 

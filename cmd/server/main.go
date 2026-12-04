@@ -571,7 +571,52 @@ func saveUpload(w http.ResponseWriter, r *http.Request) (tmpPath, filename strin
 		"size_bytes", header.Size,
 		"sha256", hex.EncodeToString(hasher.Sum(nil)),
 	)
+
+	// Warn when the actual content type disagrees with the filename
+	// extension.  Dispatch is done by magic bytes (not the extension), so this
+	// is informational — it surfaces files that were saved with the wrong
+	// extension, which is a common source of confusing downstream failures.
+	if implied := extensionImpliesKind(header.Filename); implied != "" {
+		if kind := detectContentKind(tmp.Name()); kind != implied {
+			slog.Warn("upload content type does not match filename extension",
+				"filename", header.Filename,
+				"extension_says", implied,
+				"content_is", kind,
+			)
+		}
+	}
+
 	return tmp.Name(), header.Filename, hasher.Sum(nil), nil
+}
+
+// detectContentKind returns a short content-type label based on the file's
+// magic bytes, independent of the filename extension.
+func detectContentKind(path string) string {
+	switch {
+	case isPDFFile(path):
+		return "pdf"
+	case doc.IsDocx(path):
+		return "docx"
+	case doc.IsOLE2File(path):
+		return "ole2-doc"
+	default:
+		return "unknown"
+	}
+}
+
+// extensionImpliesKind maps a filename extension to the content kind it
+// implies, or "" for extensions we don't type-check against.
+func extensionImpliesKind(filename string) string {
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".pdf":
+		return "pdf"
+	case ".docx":
+		return "docx"
+	case ".doc":
+		return "ole2-doc"
+	default:
+		return ""
+	}
 }
 
 // isPDFFile checks whether the file at path is a PDF by magic bytes.

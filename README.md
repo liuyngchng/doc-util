@@ -372,6 +372,23 @@ cd docutil-linux-amd64/
 docker run -p 20002:20002 doc-util:1.0.0
 ```
 
+部署（镜像需已构建，用 `./build/build.sh`）：
+
+```bash
+./deploy/deploy.sh        # 部署 doc-util 容器
+```
+
+`deploy.sh` 会自动创建（或复用）共享网桥 `llm_net`，**默认网段由 Docker 自动分配**（172.x）。如需固定网段，用命令行参数或环境变量（各服务需保持同一网段）：
+
+```bash
+./deploy/deploy.sh --subnet=11.234.0.0/16 --gateway=11.234.0.1
+# 或：LLM_NET_SUBNET=11.234.0.0/16 LLM_NET_GATEWAY=11.234.0.1 ./deploy/deploy.sh
+```
+
+查看完整用法：`./deploy/deploy.sh --help`。
+
+> 交付（导出镜像 tar.gz + 打包部署脚本）：`./build/delivery.sh`
+
 ### MCP Server
 
 MCP Server 通过 stdio 通信，作为子进程被 MCP 客户端拉起，无需监听端口。

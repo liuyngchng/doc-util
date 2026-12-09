@@ -108,7 +108,10 @@ func extractPDFText(ctx context.Context, path string) (*doc.ExtractResult, error
 			}
 		}
 		if ocrEngine != nil {
-			sealTexts := doc.RunSealDetection(ctx, &sealDetector, ocrEngine, img)
+			sealTexts, detected := doc.RunSealDetection(ctx, &sealDetector, ocrEngine, img)
+			if detected {
+				tr.MarkSealDetected()
+			}
 			tr.AddSeal(sealTexts)
 		}
 

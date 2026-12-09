@@ -59,6 +59,43 @@ func TestConfTrackerEmpty(t *testing.T) {
 	}
 }
 
+func TestConfTrackerSealDetectedWithoutText(t *testing.T) {
+	tr := &ConfTracker{}
+	tr.MarkSealDetected()
+	r := tr.Result()
+	if !r.HasSeal {
+		t.Fatalf("HasSeal should be true after MarkSealDetected, got %v", r.HasSeal)
+	}
+	if len(r.SealText) != 0 {
+		t.Fatalf("SealText should be empty, got %v", r.SealText)
+	}
+}
+
+func TestConfTrackerNoSealByDefault(t *testing.T) {
+	tr := &ConfTracker{}
+	tr.AddNative([]string{"无印章文本"})
+	r := tr.Result()
+	if r.HasSeal {
+		t.Fatalf("HasSeal should be false without seal detection, got %v", r.HasSeal)
+	}
+	if len(r.SealText) != 0 {
+		t.Fatalf("SealText should be empty, got %v", r.SealText)
+	}
+}
+
+func TestConfTrackerSealDetectedWithText(t *testing.T) {
+	tr := &ConfTracker{}
+	tr.MarkSealDetected()
+	tr.AddSeal([]string{"财务专用章"})
+	r := tr.Result()
+	if !r.HasSeal {
+		t.Fatalf("HasSeal should be true, got %v", r.HasSeal)
+	}
+	if len(r.SealText) != 1 || r.SealText[0] != "财务专用章" {
+		t.Fatalf("SealText = %v, want [财务专用章]", r.SealText)
+	}
+}
+
 func TestParseDocumentXMLTextOnly(t *testing.T) {
 	xml := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">

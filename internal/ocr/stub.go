@@ -65,7 +65,16 @@ func NewSealDetectorWithConfig(modelPath string, cfg SealConfig) (*SealDetector,
 	return nil, errNoOCR
 }
 func (s *SealDetector) Detect(img *Mat) ([]OCRBox, error) { return nil, errNoOCR }
-func (s *SealDetector) Release()                           {}
+func (s *SealDetector) DetectSealText(img *Mat) ([]OCRBox, bool, error) {
+	return nil, false, errNoOCR
+}
+func (s *SealDetector) DetectSealRegions(img *Mat) ([]OCRBox, error) {
+	return nil, errNoOCR
+}
+func (s *SealDetector) RecognizeSealArc(img *image.RGBA, region OCRBox, rec *Engine) string {
+	return ""
+}
+func (s *SealDetector) Release() {}
 
 // PaddleOCRConfig is the stub config type.
 type PaddleOCRConfig struct {

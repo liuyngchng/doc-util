@@ -320,7 +320,7 @@ docutil/
 │   └── ocr/
 │       ├── types.go            # 基础类型（OCRBox / TextLine / PageText）
 │       ├── model_config.go     # 解析 inference.yml 字符表 + CheckModels()
-│       ├── engine.go           # OCR 引擎（检测→识别→文本，需 CGO）
+│       ├── engine.go           # OCR 引擎（检测→识别→文本，含印章检测/环形文字识别，需 CGO）
 │       ├── onnx_api.go         # CGO 绑定 ONNX Runtime C API
 │       ├── ort_bridge.c        # ONNX Runtime C 调用封装
 │       ├── opencv.go           # CGO 绑定 OpenCV

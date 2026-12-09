@@ -117,6 +117,7 @@ type ConfTracker struct {
 	totalChars   int
 	weightedConf float64
 	sealTexts    []string
+	sealDetected bool
 }
 
 // AddNative appends lines from a native text source (MuPDF text layer or DOCX
@@ -147,6 +148,12 @@ func (c *ConfTracker) AddSeal(texts []string) {
 	c.sealTexts = append(c.sealTexts, texts...)
 }
 
+// MarkSealDetected records that a seal was detected, independent of whether its
+// text could be recognised.
+func (c *ConfTracker) MarkSealDetected() {
+	c.sealDetected = true
+}
+
 // PageSep adds a blank line between pages (no confidence contribution).
 func (c *ConfTracker) PageSep() {
 	// Only add separator when there is already content.
@@ -165,7 +172,7 @@ func (c *ConfTracker) Result() *ExtractResult {
 	if sealTexts == nil {
 		sealTexts = []string{}
 	}
-	hasSeal := len(c.sealTexts) > 0
+	hasSeal := c.sealDetected
 	return &ExtractResult{
 		Text:          c.sb.String(),
 		OCRConfidence: conf,
@@ -239,7 +246,7 @@ func ExtractDocxText(ctx context.Context, path string) (*ExtractResult, error) {
 			continue
 		}
 
-		ocrLines, conf, sealTexts, err := ocrImageWithSealFromZip(ctx, zr, mediaPath, &ocrEngine, &sealDetector)
+		ocrLines, conf, sealTexts, sealDetected, err := ocrImageWithSealFromZip(ctx, zr, mediaPath, &ocrEngine, &sealDetector)
 		if err != nil {
 			// Skip images that cannot be decoded (e.g. EMF/WMF)
 			// or produced no text and no seals.
@@ -247,6 +254,9 @@ func ExtractDocxText(ctx context.Context, path string) (*ExtractResult, error) {
 			continue
 		}
 		tr.AddOCR(ocrLines, conf)
+		if sealDetected {
+			tr.MarkSealDetected()
+		}
 		if len(sealTexts) > 0 {
 			tr.AddSeal(sealTexts)
 		}
@@ -503,13 +513,16 @@ func ExtractImageText(ctx context.Context, path string) (*ExtractResult, error) 
 		}
 	}()
 
-	lines, conf, sealTexts, err := OCRImageBytesWithSeal(ctx, data, &ocrEngine, &sealDetector)
+	lines, conf, sealTexts, sealDetected, err := OCRImageBytesWithSeal(ctx, data, &ocrEngine, &sealDetector)
 	if err != nil {
 		return nil, err
 	}
 
 	tr := &ConfTracker{}
 	tr.AddOCR(lines, conf)
+	if sealDetected {
+		tr.MarkSealDetected()
+	}
 	if len(sealTexts) > 0 {
 		tr.AddSeal(sealTexts)
 	}
@@ -532,18 +545,18 @@ func OpenZipFile(zr *zip.ReadCloser, name string) (io.ReadCloser, error) {
 
 // ocrImageWithSealFromZip reads an image from a zip archive, decodes it to
 // RGBA, runs OCR and seal detection on it. enginePtr and sealPtr are
-// lazily-initialised. Returns cleaned text lines, average confidence, and
-// any seal texts detected.
-func ocrImageWithSealFromZip(ctx context.Context, zr *zip.ReadCloser, mediaPath string, enginePtr **ocr.Engine, sealPtr **ocr.SealDetector) ([]string, float64, []string, error) {
+// lazily-initialised. Returns cleaned text lines, average confidence, any seal
+// texts detected, whether a seal was detected, and an error.
+func ocrImageWithSealFromZip(ctx context.Context, zr *zip.ReadCloser, mediaPath string, enginePtr **ocr.Engine, sealPtr **ocr.SealDetector) ([]string, float64, []string, bool, error) {
 	f, err := OpenZipFile(zr, mediaPath)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, 0, nil, false, err
 	}
 	defer f.Close()
 
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("read %s: %w", mediaPath, err)
+		return nil, 0, nil, false, fmt.Errorf("read %s: %w", mediaPath, err)
 	}
 
 	return OCRImageBytesWithSeal(ctx, data, enginePtr, sealPtr)

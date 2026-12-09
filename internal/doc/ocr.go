@@ -80,12 +80,14 @@ func RunOCRPageWithConfidence(ctx context.Context, engine *ocr.Engine, img *imag
 
 // ── Seal detection ────────────────────────────────────────────────────────────
 
-// RunSealDetection runs seal detection on a page image and OCRs any detected
-// seal regions. sealPtr is a lazily-initialised *ocr.SealDetector pointer.
-// Returns cleaned text lines from the seal regions.
-func RunSealDetection(ctx context.Context, sealPtr **ocr.SealDetector, engine *ocr.Engine, img *image.RGBA) []string {
+// RunSealDetection runs two-stage seal detection on a page image and OCRs any
+// detected seal text segments. sealPtr is a lazily-initialised
+// *ocr.SealDetector pointer. Returns cleaned text lines from the seal regions,
+// and whether at least one seal region was detected (independent of whether its
+// text could be read).
+func RunSealDetection(ctx context.Context, sealPtr **ocr.SealDetector, engine *ocr.Engine, img *image.RGBA) (sealTexts []string, detected bool) {
 	if sealPtr == nil || engine == nil {
-		return nil
+		return nil, false
 	}
 
 	baseDir, _ := os.Getwd()
@@ -93,7 +95,7 @@ func RunSealDetection(ctx context.Context, sealPtr **ocr.SealDetector, engine *o
 		baseDir = filepath.Dir(exe)
 	}
 	if !ocr.CheckSealModel(baseDir) {
-		return nil
+		return nil, false
 	}
 
 	if *sealPtr == nil {
@@ -101,22 +103,35 @@ func RunSealDetection(ctx context.Context, sealPtr **ocr.SealDetector, engine *o
 		*sealPtr, err = ocr.NewSealDetector(ocr.SealModelPath(baseDir))
 		if err != nil {
 			slog.WarnContext(ctx, "seal detection model not available", "error", err)
-			return nil
+			return nil, false
 		}
 	}
 
 	mat := ocr.NewMatFromRGBA(img)
 	if mat == nil {
-		return nil
+		return nil, false
 	}
 	defer mat.Release()
 
-	boxes, err := (*sealPtr).Detect(mat)
-	if err != nil || len(boxes) == 0 {
-		return nil
+	// Stage 1: locate seal regions (whole seal).
+	regions, err := (*sealPtr).DetectSealRegions(mat)
+	if err != nil {
+		slog.WarnContext(ctx, "seal detection failed", "error", err)
+		return nil, false
+	}
+	if len(regions) == 0 {
+		return nil, false
+	}
+	detected = true
+
+	// Stage 2: separate text segments inside each seal.
+	boxes, _, err := (*sealPtr).DetectSealText(mat)
+	if err != nil {
+		slog.WarnContext(ctx, "seal text detection failed", "error", err)
+		boxes = nil
 	}
 
-	var sealTexts []string
+	// Recognise centre/horizontal text segments.
 	for _, box := range boxes {
 		lines, err := engine.RecognizeRegion(mat, box)
 		if err != nil {
@@ -129,7 +144,16 @@ func RunSealDetection(ctx context.Context, sealPtr **ocr.SealDetector, engine *o
 			}
 		}
 	}
-	return sealTexts
+
+	// Recognise circular arc text via polar unwrapping.
+	for _, region := range regions {
+		arc := (*sealPtr).RecognizeSealArc(img, region, engine)
+		if arc != "" {
+			sealTexts = append(sealTexts, CleanOCRLine(arc))
+		}
+	}
+
+	return sealTexts, detected
 }
 
 // ── Common string helpers ─────────────────────────────────────────────────────
@@ -183,11 +207,12 @@ func CleanOCRLine(s string) string {
 // ── Image OCR from byte slices ────────────────────────────────────────────────
 
 // OCRImageBytesWithSeal decodes an image and runs OCR + seal detection.
-// Returns cleaned text lines, average confidence, and any seal texts.
-func OCRImageBytesWithSeal(ctx context.Context, data []byte, enginePtr **ocr.Engine, sealPtr **ocr.SealDetector) ([]string, float64, []string, error) {
+// Returns cleaned text lines, average confidence, any seal texts, whether a
+// seal was detected, and an error.
+func OCRImageBytesWithSeal(ctx context.Context, data []byte, enginePtr **ocr.Engine, sealPtr **ocr.SealDetector) ([]string, float64, []string, bool, error) {
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("decode image: %w", err)
+		return nil, 0, nil, false, fmt.Errorf("decode image: %w", err)
 	}
 
 	rgba := image.NewRGBA(src.Bounds())
@@ -196,20 +221,21 @@ func OCRImageBytesWithSeal(ctx context.Context, data []byte, enginePtr **ocr.Eng
 	if *enginePtr == nil {
 		*enginePtr, err = InitOCREngine()
 		if err != nil {
-			return nil, 0, nil, fmt.Errorf("init OCR: %w", err)
+			return nil, 0, nil, false, fmt.Errorf("init OCR: %w", err)
 		}
 	}
 
 	lines, conf := RunOCRPageWithConfidence(ctx, *enginePtr, rgba)
 	if len(lines) == 0 && sealPtr == nil {
-		return nil, 0, nil, fmt.Errorf("OCR produced no text")
+		return nil, 0, nil, false, fmt.Errorf("OCR produced no text")
 	}
 
 	// Seal detection on the same image.
 	var sealTexts []string
+	var sealDetected bool
 	if sealPtr != nil {
-		sealTexts = RunSealDetection(ctx, sealPtr, *enginePtr, rgba)
+		sealTexts, sealDetected = RunSealDetection(ctx, sealPtr, *enginePtr, rgba)
 	}
 
-	return lines, conf, sealTexts, nil
+	return lines, conf, sealTexts, sealDetected, nil
 }

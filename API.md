@@ -252,7 +252,7 @@ Content-Type: application/json
 **示例**
 
 ```bash
-curl -X DELETE -k --noproxy "*" https://localhost:8443/cache/clear -w'\n'
+curl -X DELETE -k --noproxy "*" https://localhost:20002/cache/clear -w'\n'
 ```
 
 ---
@@ -298,13 +298,13 @@ curl -X DELETE -k --noproxy "*" https://localhost:8443/cache/clear -w'\n'
 ### 健康检查
 
 ```bash
-curl -s -k --noproxy "*" https://localhost:8443/health -w'\n'
+curl -s -k --noproxy "*" https://localhost:20002/health -w'\n'
 ```
 
 ### 截图版转换
 
 ```bash
-curl -X POST -k --noproxy "*" https://localhost:8443/convert/image \
+curl -X POST -k --noproxy "*" https://localhost:20002/convert/image \
   -F "file=@input.pdf" \
   -o output.docx -w'\n'
 ```
@@ -312,7 +312,7 @@ curl -X POST -k --noproxy "*" https://localhost:8443/convert/image \
 ### 截图版转换（带热词标注）
 
 ```bash
-curl -X POST -k --noproxy "*" https://localhost:8443/convert/image \
+curl -X POST -k --noproxy "*" https://localhost:20002/convert/image \
   -F "file=@input.pdf" \
   -F "hotwords=关键词1,关键词2,关键词3" \
   -o output.docx -w'\n'
@@ -321,7 +321,7 @@ curl -X POST -k --noproxy "*" https://localhost:8443/convert/image \
 ### 文字版转换
 
 ```bash
-curl -X POST -k --noproxy "*" https://localhost:8443/convert/text \
+curl -X POST -k --noproxy "*" https://localhost:20002/convert/text \
   -F "file=@input.pdf" \
   -o output.text.docx -w'\n'
 ```
@@ -330,7 +330,7 @@ curl -X POST -k --noproxy "*" https://localhost:8443/convert/text \
 
 ```bash
 # 将旧版 .doc 转为 .docx
-curl -X POST -k --noproxy "*" https://localhost:8443/convert/doc \
+curl -X POST -k --noproxy "*" https://localhost:20002/convert/doc \
   -F "file=@document.doc" \
   -o output.docx -w'\n'
 ```
@@ -339,22 +339,22 @@ curl -X POST -k --noproxy "*" https://localhost:8443/convert/doc \
 
 ```bash
 # PDF
-curl -X POST -k --noproxy "*" https://localhost:8443/extract/txt \
+curl -X POST -k --noproxy "*" https://localhost:20002/extract/txt \
   -F "file=@input.pdf" -w'\n'
 
 # DOCX
-curl -X POST -k --noproxy "*" https://localhost:8443/extract/txt \
+curl -X POST -k --noproxy "*" https://localhost:20002/extract/txt \
   -F "file=@input.docx" -w'\n'
 
 # .doc（旧版 Word）
-curl -X POST -k --noproxy "*" https://localhost:8443/extract/txt \
+curl -X POST -k --noproxy "*" https://localhost:20002/extract/txt \
   -F "file=@document.doc" -w'\n'
 ```
 
 ### 显示上传进度
 
 ```bash
-curl -X POST -k https://localhost:8443/convert/image \
+curl -X POST -k https://localhost:20002/convert/image \
   -F "file=@input.pdf" \
   -o output.docx \
   --progress-bar -w'\n'

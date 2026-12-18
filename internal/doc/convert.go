@@ -185,7 +185,7 @@ func AnnotateImageWithOCR(ctx context.Context, rgba *image.RGBA, hotwords []stri
 						maxY = p.Y
 					}
 				}
-				drawutil.DrawUnderline(rgba, int(minX), int(maxY), int(maxX-minX), 2)
+				drawutil.DrawUnderline(rgba, int(minX), int(maxY), int(maxX-minX), 4)
 			}
 		}
 	}

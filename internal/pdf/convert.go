@@ -133,10 +133,10 @@ func annotateImageWithMuPDF(img *image.RGBA, fd *fitz.Document, pageNum int, dpi
 		}
 		matches := htmlpos.FindHotwordLines(spans, hw, dpi)
 		for _, m := range matches {
-			// Underline is 1px thick at 150dpi; scale up for higher DPI.
-			thickness := int(dpi/150 + 0.5)
-			if thickness < 1 {
-				thickness = 1
+			// Underline is 2px thick at 150dpi; scale up for higher DPI.
+			thickness := int(dpi/150*2 + 0.5)
+			if thickness < 2 {
+				thickness = 2
 			}
 			// Position the underline 1px below the text baseline.
 			drawutil.DrawUnderline(img, m.LeftPx, m.BottomPx+1, m.WidthPx, thickness)

@@ -168,9 +168,24 @@ func AnnotateImageWithOCR(ctx context.Context, rgba *image.RGBA, hotwords []stri
 			if hw == "" {
 				continue
 			}
-			matches := FindHotwordInString(cleaned, hw, line.Box)
-			for _, m := range matches {
-				drawutil.DrawUnderline(rgba, m.LeftPx, m.BottomPx, m.WidthPx, 2)
+			// Underline the whole OCR line if it contains the hotword.
+			if FindHotwordInString(cleaned, hw, line.Box) != nil {
+				box := line.Box
+				var minX, maxX, maxY float64
+				minX, maxX = box.Points[0].X, box.Points[0].X
+				maxY = box.Points[0].Y
+				for _, p := range box.Points {
+					if p.X < minX {
+						minX = p.X
+					}
+					if p.X > maxX {
+						maxX = p.X
+					}
+					if p.Y > maxY {
+						maxY = p.Y
+					}
+				}
+				drawutil.DrawUnderline(rgba, int(minX), int(maxY), int(maxX-minX), 2)
 			}
 		}
 	}

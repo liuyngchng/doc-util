@@ -138,6 +138,42 @@ func TestFindHotwordMatches_EmptyHotword(t *testing.T) {
 	}
 }
 
+func TestFindHotwordLines_WholeLine(t *testing.T) {
+	spans := []TextSpan{
+		{Text: "First line", LeftPt: 72, TopPt: 100, FontSize: 12},
+		{Text: "A keyword in this line", LeftPt: 72, TopPt: 114, FontSize: 12},
+	}
+	matches := FindHotwordLines(spans, "keyword", 150)
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 match, got %d", len(matches))
+	}
+	// Underline must start at the line's left edge (72pt * 150/72 = 150px),
+	// not at the hotword's offset.
+	if matches[0].LeftPx != 150 {
+		t.Errorf("LeftPx = %d, want 150 (whole line)", matches[0].LeftPx)
+	}
+	if matches[0].WidthPx <= 0 {
+		t.Errorf("WidthPx = %d, want > 0", matches[0].WidthPx)
+	}
+}
+
+func TestFindHotwordLines_Dedupes(t *testing.T) {
+	spans := []TextSpan{
+		{Text: "hot hot hot", LeftPt: 10, TopPt: 10, FontSize: 10},
+	}
+	matches := FindHotwordLines(spans, "hot", 150)
+	if len(matches) != 1 {
+		t.Errorf("expected 1 line match (deduped), got %d", len(matches))
+	}
+}
+
+func TestFindHotwordLines_EmptyHotword(t *testing.T) {
+	spans := []TextSpan{{Text: "Hello", LeftPt: 0, TopPt: 0, FontSize: 10}}
+	if got := FindHotwordLines(spans, "", 150); got != nil {
+		t.Errorf("expected nil for empty hotword, got %v", got)
+	}
+}
+
 func TestSpanText(t *testing.T) {
 	spans := []TextSpan{
 		{Text: "Hello ", LeftPt: 0, TopPt: 0},

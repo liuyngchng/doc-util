@@ -103,6 +103,47 @@ func FindHotwordMatches(spans []TextSpan, hotword string, dpi float64) []MatchRe
 	return results
 }
 
+// FindHotwordLines returns one underline rectangle per line (span) that
+// contains the hotword (case-insensitive), covering the whole line instead of
+// just the hotword itself. Each matching line is returned at most once even if
+// it contains the hotword multiple times.
+func FindHotwordLines(spans []TextSpan, hotword string, dpi float64) []MatchResult {
+	if len(hotword) == 0 {
+		return nil
+	}
+
+	ratio := dpi / 72.0
+	hwLower := strings.ToLower(hotword)
+
+	var results []MatchResult
+	for _, s := range spans {
+		if s.FontSize == 0 || s.Text == "" {
+			continue
+		}
+		if !strings.Contains(strings.ToLower(s.Text), hwLower) {
+			continue
+		}
+
+		// Estimate the full line width from its characters (MuPDF HTML does not
+		// expose a per-line right edge, only left/top).
+		var lineWidthPt float64
+		for _, r := range s.Text {
+			lineWidthPt += charWidthPt(r, s.FontSize)
+		}
+
+		leftPx := int(math.Round(s.LeftPt * ratio))
+		rightPx := int(math.Round((s.LeftPt + lineWidthPt) * ratio))
+		bottomPx := int(math.Round((s.TopPt + s.FontSize) * ratio))
+
+		results = append(results, MatchResult{
+			LeftPx:   leftPx,
+			BottomPx: bottomPx,
+			WidthPx:  rightPx - leftPx,
+		})
+	}
+	return results
+}
+
 // SpanText returns the concatenated text of all spans, useful for
 // checking if the page has any text content.
 func SpanText(spans []TextSpan) string {

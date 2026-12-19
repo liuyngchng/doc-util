@@ -174,6 +174,38 @@ func TestFindHotwordLines_EmptyHotword(t *testing.T) {
 	}
 }
 
+func TestFindHotwordLinesAny_DedupesAcrossHotwords(t *testing.T) {
+	spans := []TextSpan{
+		{Text: "alpha beta gamma", LeftPt: 10, TopPt: 10, FontSize: 10},
+	}
+	matches := FindHotwordLinesAny(spans, []string{"alpha", "beta", "gamma"}, 150)
+	if len(matches) != 1 {
+		t.Errorf("expected 1 line match across multiple hotwords, got %d", len(matches))
+	}
+}
+
+func TestFindHotwordLinesAny_MultipleLines(t *testing.T) {
+	spans := []TextSpan{
+		{Text: "alpha only", LeftPt: 10, TopPt: 10, FontSize: 10},
+		{Text: "nothing here", LeftPt: 10, TopPt: 24, FontSize: 10},
+		{Text: "beta only", LeftPt: 10, TopPt: 38, FontSize: 10},
+	}
+	matches := FindHotwordLinesAny(spans, []string{"alpha", "beta"}, 150)
+	if len(matches) != 2 {
+		t.Errorf("expected 2 line matches, got %d", len(matches))
+	}
+}
+
+func TestFindHotwordLinesAny_EmptyHotwords(t *testing.T) {
+	spans := []TextSpan{{Text: "Hello", LeftPt: 0, TopPt: 0, FontSize: 10}}
+	if got := FindHotwordLinesAny(spans, nil, 150); got != nil {
+		t.Errorf("expected nil for no hotwords, got %v", got)
+	}
+	if got := FindHotwordLinesAny(spans, []string{"", "  "}, 150); got != nil {
+		t.Errorf("expected nil for empty hotwords, got %v", got)
+	}
+}
+
 func TestSpanText(t *testing.T) {
 	spans := []TextSpan{
 		{Text: "Hello ", LeftPt: 0, TopPt: 0},

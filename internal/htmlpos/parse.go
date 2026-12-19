@@ -123,25 +123,69 @@ func FindHotwordLines(spans []TextSpan, hotword string, dpi float64) []MatchResu
 		if !strings.Contains(strings.ToLower(s.Text), hwLower) {
 			continue
 		}
-
-		// Estimate the full line width from its characters (MuPDF HTML does not
-		// expose a per-line right edge, only left/top).
-		var lineWidthPt float64
-		for _, r := range s.Text {
-			lineWidthPt += charWidthPt(r, s.FontSize)
-		}
-
-		leftPx := int(math.Round(s.LeftPt * ratio))
-		rightPx := int(math.Round((s.LeftPt + lineWidthPt) * ratio))
-		bottomPx := int(math.Round((s.TopPt + s.FontSize) * ratio))
-
-		results = append(results, MatchResult{
-			LeftPx:   leftPx,
-			BottomPx: bottomPx,
-			WidthPx:  rightPx - leftPx,
-		})
+		results = append(results, fullLineMatch(s, ratio))
 	}
 	return results
+}
+
+// FindHotwordLinesAny returns one underline rectangle per line (span) that
+// contains any of the given hotwords (case-insensitive), covering the whole
+// line. Each matching line is returned at most once even if it contains one or
+// more hotwords, or the same hotword multiple times.
+func FindHotwordLinesAny(spans []TextSpan, hotwords []string, dpi float64) []MatchResult {
+	ratio := dpi / 72.0
+
+	var lowers []string
+	for _, hw := range hotwords {
+		if hw == "" {
+			continue
+		}
+		lowers = append(lowers, strings.ToLower(hw))
+	}
+	if len(lowers) == 0 {
+		return nil
+	}
+
+	var results []MatchResult
+	for _, s := range spans {
+		if s.FontSize == 0 || s.Text == "" {
+			continue
+		}
+		textLower := strings.ToLower(s.Text)
+
+		matched := false
+		for _, hw := range lowers {
+			if strings.Contains(textLower, hw) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		results = append(results, fullLineMatch(s, ratio))
+	}
+	return results
+}
+
+// fullLineMatch computes the whole-line underline rectangle for a span.
+// MuPDF HTML does not expose a per-line right edge, only left/top, so the
+// width is estimated from the span's characters.
+func fullLineMatch(s TextSpan, ratio float64) MatchResult {
+	var lineWidthPt float64
+	for _, r := range s.Text {
+		lineWidthPt += charWidthPt(r, s.FontSize)
+	}
+
+	leftPx := int(math.Round(s.LeftPt * ratio))
+	rightPx := int(math.Round((s.LeftPt + lineWidthPt) * ratio))
+	bottomPx := int(math.Round((s.TopPt + s.FontSize) * ratio))
+
+	return MatchResult{
+		LeftPx:   leftPx,
+		BottomPx: bottomPx,
+		WidthPx:  rightPx - leftPx,
+	}
 }
 
 // SpanText returns the concatenated text of all spans, useful for

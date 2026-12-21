@@ -2,13 +2,14 @@
 
 ## 概述
 
-HTTP 服务，接收 PDF / DOCX / .doc 文件，返回转换结果。提供四种能力：
+HTTP 服务，接收 PDF / DOCX / .doc 文件，返回转换结果。提供五种能力：
 
 | 端点 | 模式 | 产出 | 输入格式 |
 |------|------|------|----------|
 | `/convert/image` | 截图版 | `.docx` | PDF |
 | `/convert/text` | 文字版 | `.text.docx` | PDF |
 | `/convert/doc` | .doc 转换 | `.docx` | .doc (OLE2) |
+| `/convert/pdf` | 转 PDF | `.pdf` | .docx (OOXML) / .doc (OLE2) |
 | `/extract/txt` | 纯文本 | JSON | PDF / DOCX / .doc |
 | `/cache/clear` | 清理缓存 | JSON | — |
 
@@ -147,7 +148,49 @@ Content-Disposition: attachment; filename="xxx.docx"
 
 ---
 
-### 5. 纯文本提取
+### 5. Word / .doc 转 PDF
+
+```
+POST /convert/pdf
+Content-Type: multipart/form-data
+```
+
+接收 `.docx`（OOXML）或旧版 `.doc`（OLE2）文件，通过 LibreOffice headless 转换为 PDF 并返回。
+
+**类型检测说明**：文件类型根据 **magic bytes** 自动识别，不依赖文件名后缀：
+
+| magic bytes | 文件类型 | 说明 |
+|-------------|----------|------|
+| `PK` ZIP + `word/document.xml` | .docx (OOXML) | 打开 ZIP 包校验存在 word/document.xml |
+| `D0 CF 11 E0 A1 B1 1A E1` | .doc (OLE2) | OLE2 Compound Document |
+
+因此即使文件名与实际内容不符（如 `.doc` 实为 docx、`.docx` 实为 doc），也能正确转换。非 docx/doc 文件（如 PDF）返回 400。
+
+**请求**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `file` | file | 是 | 要转换的 `.docx` 或 `.doc` 文件，最大 64 MB |
+
+**成功响应**
+
+```
+200 OK
+Content-Type: application/pdf
+Content-Disposition: inline; filename="xxx.pdf"
+
+<PDF 二进制流>
+```
+
+**说明**：
+- 依赖 `libreoffice-writer-nogui`（Docker server 镜像已内置）；LibreOffice 未安装时返回 500。
+- 单次转换超时 60 秒。
+- 非 docx/doc 文件（如 PDF、图片等）返回 400。
+- 结果会按文件内容 SHA-256 缓存（见[缓存行为](#缓存行为)）。
+
+---
+
+### 6. 纯文本提取
 
 ```
 POST /extract/txt
@@ -232,7 +275,7 @@ Content-Type: application/json; charset=utf-8
 
 ---
 
-### 6. 清理缓存
+### 7. 清理缓存
 
 ```
 DELETE /cache/clear
@@ -284,10 +327,10 @@ curl -X DELETE -k --noproxy "*" https://localhost:20002/cache/clear -w'\n'
 
 ## 缓存行为
 
-四个转换/提取接口（`/convert/image`、`/convert/text`、`/convert/doc`、`/extract/txt`）都会对结果做持久化缓存，命中后直接返回，不再重新渲染 / OCR / 调用 LibreOffice。
+五个转换/提取接口（`/convert/image`、`/convert/text`、`/convert/doc`、`/convert/pdf`、`/extract/txt`）都会对结果做持久化缓存，命中后直接返回，不再重新渲染 / OCR / 调用 LibreOffice。
 
 - **缓存键**：基于上传文件的 **SHA-256 内容哈希**。文件名不同但内容相同会命中同一缓存；内容不同但文件名相同则各自独立。
-- **接口隔离**：四个接口使用独立的缓存桶（bucket），同一文件在 `/convert/image` 与 `/convert/text` 的缓存互不干扰。
+- **接口隔离**：五个接口使用独立的缓存桶（bucket），同一文件在 `/convert/image` 与 `/convert/text` 的缓存互不干扰。
 - **热词参与**：`/convert/image` 的缓存键会额外纳入规范化后的热词集合（排序 + 小写 + 去重），因此相同文件 + 相同热词命中，热词不同则各自缓存。
 - **过期与淘汰**：缓存条目有效期 `CACHE_TTL_HOURS`（默认 168 小时 = 7 天）；总容量超过 `CACHE_MAX_MB`（默认 2 GiB）时，按最旧条目优先淘汰。
 - **存储**：使用 [bbolt](https://github.com/etcd-io/bbolt) 单文件数据库（`CACHE_DB`），持久化在进程重启之间保留。Docker 部署时挂载到 `/app/cache`。
@@ -333,6 +376,20 @@ curl -X POST -k --noproxy "*" https://localhost:20002/convert/text \
 curl -X POST -k --noproxy "*" https://localhost:20002/convert/doc \
   -F "file=@document.doc" \
   -o output.docx -w'\n'
+```
+
+### Word / .doc 转 PDF
+
+```bash
+# .docx 转 PDF
+curl -X POST -k --noproxy "*" https://localhost:20002/convert/pdf \
+  -F "file=@document.docx" \
+  -o output.pdf -w'\n'
+
+# .doc 转 PDF（旧版 Word）
+curl -X POST -k --noproxy "*" https://localhost:20002/convert/pdf \
+  -F "file=@document.doc" \
+  -o output.pdf -w'\n'
 ```
 
 ### 纯文本提取

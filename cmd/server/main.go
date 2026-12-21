@@ -9,6 +9,7 @@
 //	POST /convert/image  → screenshot DOCX (always works)
 //	POST /convert/text   → text-layer DOCX (extract text for native PDFs, OCR for scans)
 //	POST /convert/doc    → .doc to .docx conversion (via LibreOffice)
+//	POST /convert/pdf    → .docx / .doc to PDF conversion (via LibreOffice)
 //	POST /extract/txt    → plain text string (PDF or DOCX input; OCR for image-only content)
 //	DELETE /cache/clear  → clear the persistent result cache
 package main
@@ -132,6 +133,7 @@ func main() {
 	mux.HandleFunc("POST /convert/image", limit(maxConcurrent, handleConvertImage))
 	mux.HandleFunc("POST /convert/text", limit(maxConcurrent, handleConvertText))
 	mux.HandleFunc("POST /convert/doc", limit(maxConcurrent, handleConvertDoc))
+	mux.HandleFunc("POST /convert/pdf", limit(maxConcurrent, handleConvertPdf))
 	mux.HandleFunc("POST /extract/txt", limit(maxConcurrent, handleExtractTxt))
 	mux.HandleFunc("GET /health", handleHealth)
 	mux.HandleFunc("DELETE /cache/clear", handleCacheClear)
@@ -352,6 +354,74 @@ func handleConvertDoc(w http.ResponseWriter, r *http.Request) {
 	}
 
 	serveDocxBytes(ctx, w, docxData, docxFilename(headerFilename, doc.ModeImage))
+}
+
+func handleConvertPdf(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	pdfTmp, headerFilename, fileHash, err := saveUpload(w, r)
+	if err != nil {
+		return
+	}
+	defer os.Remove(pdfTmp)
+
+	// Accept both .docx (ZIP with word/document.xml) and .doc (OLE2).
+	isDocx := doc.IsDocx(pdfTmp)
+	isDoc := doc.IsOLE2File(pdfTmp)
+	if !isDocx && !isDoc {
+		slog.WarnContext(ctx, "unsupported file type for /convert/pdf", "filename", headerFilename)
+		http.Error(w, "unsupported file type: only .docx (OOXML) and .doc (OLE2) files are accepted for /convert/pdf", http.StatusBadRequest)
+		return
+	}
+
+	// Cache hit: return the previously generated PDF without re-running
+	// LibreOffice.
+	if data, ok := resultCache.Get(cache.BucketPDF, fileHash); ok {
+		slog.InfoContext(ctx, "pdf conversion cache hit", "filename", headerFilename, "cache_key", shortKey(fileHash))
+		w.Header().Set("Content-Type", "application/pdf")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, pdfFilename(headerFilename)))
+		if _, err := w.Write(data); err != nil {
+			slog.WarnContext(ctx, "pdf conversion write failed", "error", err)
+		}
+		return
+	}
+
+	slog.InfoContext(ctx, "pdf conversion started", "filename", headerFilename)
+
+	start := time.Now()
+	pdfPath, cleanup, err := doc.ConvertToPdf(ctx, pdfTmp)
+	if err != nil {
+		slog.ErrorContext(ctx, "pdf conversion failed",
+			"filename", headerFilename,
+			"error", err,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+		http.Error(w, fmt.Sprintf("pdf conversion failed: %v", err), http.StatusInternalServerError)
+		return
+	}
+	defer cleanup()
+	defer os.Remove(pdfPath)
+
+	slog.InfoContext(ctx, "pdf conversion done",
+		"filename", headerFilename,
+		"output", filepath.Base(pdfPath),
+		"duration_ms", time.Since(start).Milliseconds(),
+	)
+
+	pdfData, err := os.ReadFile(pdfPath)
+	if err != nil {
+		slog.ErrorContext(ctx, "read result failed", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if err := resultCache.Put(cache.BucketPDF, fileHash, pdfData); err != nil {
+		slog.WarnContext(ctx, "cache put failed", "bucket", cache.BucketPDF, "error", err)
+	}
+
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, pdfFilename(headerFilename)))
+	if _, err := w.Write(pdfData); err != nil {
+		slog.WarnContext(ctx, "pdf conversion write failed", "error", err)
+	}
 }
 
 func handleExtractTxt(w http.ResponseWriter, r *http.Request) {
@@ -716,4 +786,10 @@ func docxFilename(pdfName string, mode doc.ConvertMode) string {
 		return base + ".text.docx"
 	}
 	return base + ".docx"
+}
+
+func pdfFilename(name string) string {
+	ext := filepath.Ext(name)
+	base := name[:len(name)-len(ext)]
+	return base + ".pdf"
 }

@@ -20,6 +20,7 @@ const (
 	BucketText    = "text"
 	BucketDoc     = "doc"
 	BucketExtract = "extract"
+	BucketPDF     = "pdf"
 )
 
 const (
@@ -64,7 +65,7 @@ func Open(path string, opts Options) (*Cache, error) {
 
 func (c *Cache) init() error {
 	return c.db.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{BucketImage, BucketText, BucketDoc, BucketExtract, metaBucket} {
+		for _, name := range []string{BucketImage, BucketText, BucketDoc, BucketExtract, BucketPDF, metaBucket} {
 			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
 				return err
 			}
@@ -139,7 +140,7 @@ func (c *Cache) evict(tx *bolt.Tx) error {
 		var oldestSize int64
 		found := false
 
-		for _, name := range []string{BucketImage, BucketText, BucketDoc, BucketExtract} {
+		for _, name := range []string{BucketImage, BucketText, BucketDoc, BucketExtract, BucketPDF} {
 			b := tx.Bucket([]byte(name))
 			if b == nil {
 				continue
@@ -177,7 +178,7 @@ func (c *Cache) evict(tx *bolt.Tx) error {
 // total size to zero.
 func (c *Cache) Clear() error {
 	return c.db.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{BucketImage, BucketText, BucketDoc, BucketExtract} {
+		for _, name := range []string{BucketImage, BucketText, BucketDoc, BucketExtract, BucketPDF} {
 			b := tx.Bucket([]byte(name))
 			if b == nil {
 				continue

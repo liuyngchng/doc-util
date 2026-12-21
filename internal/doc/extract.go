@@ -479,6 +479,53 @@ func ConvertOLE2ToDocx(ctx context.Context, srcPath string) (docxPath string, cl
 	return docxPath, cleanup, nil
 }
 
+// ConvertToPdf converts an Office document (DOCX or legacy .doc OLE2) to PDF
+// using LibreOffice headless. It accepts either an OOXML (.docx) or OLE2 (.doc)
+// file and returns the path to the generated .pdf plus a cleanup function.
+func ConvertToPdf(ctx context.Context, srcPath string) (pdfPath string, cleanup func(), _ error) {
+	soffice := sofficePath()
+	if _, err := os.Stat(soffice); err != nil {
+		return "", nil, fmt.Errorf("libreoffice not found at %s (set SOFFICE_PATH to its location): %w", soffice, err)
+	}
+
+	outDir, err := os.MkdirTemp("", "docutil-lo-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("create temp dir: %w", err)
+	}
+	cleanup = func() { os.RemoveAll(outDir) }
+
+	ctx, cancel := context.WithTimeout(ctx, sofficeTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, soffice,
+		"--headless",
+		"--convert-to", "pdf",
+		"--outdir", outDir,
+		srcPath,
+	)
+	out, runErr := cmd.CombinedOutput()
+	if runErr != nil {
+		os.RemoveAll(outDir)
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", nil, fmt.Errorf("libreoffice conversion timed out after %s: %w", sofficeTimeout, runErr)
+		}
+		return "", nil, fmt.Errorf("libreoffice conversion failed: %w (output: %s)", runErr, strings.TrimSpace(string(out)))
+	}
+
+	// The output file is named after the source basename with a .pdf extension.
+	base := filepath.Base(srcPath)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	pdfPath = filepath.Join(outDir, stem+".pdf")
+	if _, err := os.Stat(pdfPath); err != nil {
+		os.RemoveAll(outDir)
+		return "", nil, fmt.Errorf("libreoffice produced no .pdf output (output: %s)", strings.TrimSpace(string(out)))
+	}
+
+	slog.InfoContext(ctx, "libreoffice converted document to pdf", "src", base, "out", filepath.Base(pdfPath))
+	return pdfPath, cleanup, nil
+}
+
 // ExtractOLE2Text converts a legacy Office file (.doc) to .docx via
 // LibreOffice headless, then extracts text from the result.  All temporary files
 // are cleaned up before return.

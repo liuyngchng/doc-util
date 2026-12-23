@@ -50,6 +50,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     libopencv-core406t64 \
     libopencv-imgproc406t64 \
     libreoffice-writer-nogui \
+    fonts-noto-cjk \
+    fonts-arphic-ukai \
+    fonts-arphic-uming \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/apt/apt.conf.d/01proxy

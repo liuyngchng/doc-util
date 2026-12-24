@@ -42,8 +42,6 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     libopencv-core406t64 \
     libopencv-imgproc406t64 \
     libreoffice-writer-nogui \
-    # 中文等 CJK 字体：LibreOffice 转 PDF 时需要，否则中文公文的宋体/仿宋等
-    # 在基础镜像中无对应字形，转出的 PDF 汉字会渲染成方块（文本层仍正常）。
     fonts-noto-cjk \
     fonts-arphic-ukai \
     fonts-arphic-uming \

@@ -15,6 +15,17 @@ import (
 	"github.com/gen2brain/go-fitz"
 )
 
+// PageCount returns the number of pages in the PDF at path, or -1 if the file
+// cannot be opened (so callers can still emit a log line).
+func PageCount(path string) int {
+	fd, err := fitz.New(path)
+	if err != nil {
+		return -1
+	}
+	defer fd.Close()
+	return fd.NumPage()
+}
+
 // Convert converts a PDF file to a DOCX, calling progressFn with completion
 // ratio (0.0–1.0) after each page.
 func Convert(pdfPath string, mode doc.ConvertMode, progressFn func(float64)) (string, error) {

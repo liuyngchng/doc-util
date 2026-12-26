@@ -341,6 +341,7 @@ func handleConvertDoc(w http.ResponseWriter, r *http.Request) {
 	slog.InfoContext(ctx, "doc conversion done",
 		"filename", headerFilename,
 		"output", filepath.Base(docxPath),
+		"output_size_bytes", outputFileSize(docxPath),
 		"duration_ms", time.Since(start).Milliseconds(),
 	)
 
@@ -405,6 +406,8 @@ func handleConvertPdf(w http.ResponseWriter, r *http.Request) {
 	slog.InfoContext(ctx, "pdf conversion done",
 		"filename", headerFilename,
 		"output", filepath.Base(pdfPath),
+		"output_size_bytes", outputFileSize(pdfPath),
+		"pages", pdf.PageCount(pdfPath),
 		"duration_ms", time.Since(start).Milliseconds(),
 	)
 
@@ -798,4 +801,14 @@ func pdfFilename(name string) string {
 	ext := filepath.Ext(name)
 	base := name[:len(name)-len(ext)]
 	return base + ".pdf"
+}
+
+// outputFileSize returns the size of the file at path in bytes, or -1 on error,
+// so the log line can still be emitted even if the stat fails.
+func outputFileSize(path string) int64 {
+	info, err := os.Stat(path)
+	if err != nil {
+		return -1
+	}
+	return info.Size()
 }

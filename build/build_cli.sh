@@ -151,7 +151,7 @@ docker buildx build \
 
 echo "  dist/docutil      ($(du -h "$SCRIPT_DIR/dist/docutil" | cut -f1))"
 echo "  bundled: dist/libonnxruntime.so*"
-echo "  bundled: dist/libopencv_*.so.406"
+echo "  bundled: dist/libopencv_*.so.410"
 echo "  bundled: dist/models/"
 
 # ── 2. Windows GUI (cross-compile, no OCR) ──────────────────────
@@ -189,8 +189,8 @@ mkdir -p "$STAGE_DIR"
 cp -a \
   "$SCRIPT_DIR/dist/docutil" \
   "$SCRIPT_DIR"/dist/libonnxruntime.so* \
-  "$SCRIPT_DIR/dist/libopencv_imgproc.so.406" \
-  "$SCRIPT_DIR/dist/libopencv_core.so.406" \
+  "$SCRIPT_DIR/dist/libopencv_imgproc.so.410" \
+  "$SCRIPT_DIR/dist/libopencv_core.so.410" \
   "$SCRIPT_DIR/dist/libtbb.so.12" \
   "$SCRIPT_DIR/dist/models" \
   "$STAGE_DIR/"
@@ -201,7 +201,7 @@ echo "  $ARCHIVE_LINUX  ($(du -h "$SCRIPT_DIR/dist/$ARCHIVE_LINUX" | cut -f1)) �
 rm -rf \
   "$SCRIPT_DIR/dist/docutil" \
   "$SCRIPT_DIR"/dist/libonnxruntime.so* \
-  "$SCRIPT_DIR/dist/libopencv_imgproc.so.406" "$SCRIPT_DIR/dist/libopencv_core.so.406" \
+  "$SCRIPT_DIR/dist/libopencv_imgproc.so.410" "$SCRIPT_DIR/dist/libopencv_core.so.410" \
   "$SCRIPT_DIR/dist/libtbb.so.12" \
   "$SCRIPT_DIR/dist/models"
 

@@ -4,10 +4,10 @@
 // Go CGO calls these via extern "C" functions. No Go code in this file.
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
-// getPerspectiveTransform was moved to opencv2/geometry/2d.hpp in OpenCV 4.7+.
-// minAreaRect was also moved there in OpenCV 5.
-// geometry/2d.hpp does not exist in OpenCV 4.6 (Ubuntu 24.04), so guard it.
-#if CV_VERSION_MAJOR >= 5 || (CV_VERSION_MAJOR == 4 && CV_VERSION_MINOR >= 7)
+// getPerspectiveTransform / minAreaRect live in imgproc.hpp throughout OpenCV 4.x.
+// They were moved to opencv2/geometry/2d.hpp in OpenCV 5.x, which does not exist
+// in OpenCV 4.x, so only include it there.
+#if CV_VERSION_MAJOR >= 5
 #include <opencv2/geometry/2d.hpp>
 #endif
 #include <cstdint>

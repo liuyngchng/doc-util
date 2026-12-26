@@ -12,7 +12,7 @@
 # go-fitz bundles pre-built MuPDF static libs for ALL platforms
 # (linux/windows/darwin/…) so we do NOT need to compile MuPDF.
 # ================================================================
-FROM ubuntu:24.04 AS base
+FROM ubuntu:26.04 AS base
 
 ARG HTTP_PROXY=""
 ARG HTTPS_PROXY=""

@@ -2,11 +2,69 @@ package ocr
 
 import (
 	"bufio"
+	"compress/gzip"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+// ReadModelBytes reads the ONNX model file, automatically decompressing a
+// .onnx.gz file when the plain .onnx does not exist.  The decompressed file
+// is cached on disk so subsequent loads skip the decompression step.
+func ReadModelBytes(path string) ([]byte, error) {
+	// Fast path: plain file exists.
+	if _, err := os.Stat(path); err == nil {
+		return os.ReadFile(path)
+	}
+
+	// Try .gz fallback.
+	gzPath := path + ".gz"
+	if _, err := os.Stat(gzPath); os.IsNotExist(err) {
+		return nil, fmt.Errorf("model not found: %s (or %s)", path, gzPath)
+	}
+
+	f, err := os.Open(gzPath)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", gzPath, err)
+	}
+	defer f.Close()
+
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, fmt.Errorf("gzip reader %s: %w", gzPath, err)
+	}
+	defer gz.Close()
+
+	out, err := os.Create(path)
+	if err != nil {
+		return nil, fmt.Errorf("create %s: %w", path, err)
+	}
+	defer out.Close()
+
+	if _, err := io.Copy(out, gz); err != nil {
+		os.Remove(path)
+		return nil, fmt.Errorf("decompress %s: %w", gzPath, err)
+	}
+	if err := out.Close(); err != nil {
+		return nil, fmt.Errorf("close %s: %w", path, err)
+	}
+
+	return os.ReadFile(path)
+}
+
+// modelExists reports whether a model is available, either as plain .onnx or
+// compressed .onnx.gz.
+func modelExists(path string) bool {
+	if _, err := os.Stat(path); err == nil {
+		return true
+	}
+	if _, err := os.Stat(path + ".gz"); err == nil {
+		return true
+	}
+	return false
+}
 
 // ModelConfig holds the character list parsed from inference.yml.
 type ModelConfig struct {
@@ -138,10 +196,8 @@ func CheckModels(baseDir string) bool {
 	det := filepath.Join(baseDir, "models", "det", "inference.onnx")
 	rec := filepath.Join(baseDir, "models", "rec", "inference.onnx")
 	yml := filepath.Join(baseDir, "models", "rec", "inference.yml")
-	_, err1 := os.Stat(det)
-	_, err2 := os.Stat(rec)
 	_, err3 := os.Stat(yml)
-	return err1 == nil && err2 == nil && err3 == nil
+	return modelExists(det) && modelExists(rec) && err3 == nil
 }
 
 // CheckAllModels returns nil when all required models exist (detection,
@@ -155,6 +211,12 @@ func CheckAllModels(baseDir string) error {
 		filepath.Join(baseDir, "models", "seal_det", "inference.onnx"),
 	}
 	for _, p := range required {
+		if p == filepath.Join(baseDir, "models", "det", "inference.onnx") ||
+			p == filepath.Join(baseDir, "models", "rec", "inference.onnx") {
+			if modelExists(p) {
+				continue
+			}
+		}
 		if _, err := os.Stat(p); err != nil {
 			return fmt.Errorf("required model missing: %s", p)
 		}

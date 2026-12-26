@@ -68,7 +68,7 @@ func NewEngineWithConfig(modelsDir string, cfg PaddleOCRConfig) (*Engine, error)
 	}
 
 	// Load detection model
-	detBytes, err := os.ReadFile(detPath)
+	detBytes, err := ReadModelBytes(detPath)
 	if err != nil {
 		return nil, fmt.Errorf("read det model: %w", err)
 	}
@@ -78,7 +78,7 @@ func NewEngineWithConfig(modelsDir string, cfg PaddleOCRConfig) (*Engine, error)
 	}
 
 	// Load recognition model
-	recBytes, err := os.ReadFile(recPath)
+	recBytes, err := ReadModelBytes(recPath)
 	if err != nil {
 		detSession.Release()
 		return nil, fmt.Errorf("read rec model: %w", err)

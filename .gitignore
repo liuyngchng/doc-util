@@ -29,3 +29,5 @@ vendor/
 *.swo
 *~
 .DS_Store
+models/det/inference.onnx
+models/rec/inference.onnx

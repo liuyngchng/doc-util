@@ -32,7 +32,10 @@ RUN mkdir -p /out && \
       patchelf --set-rpath '$ORIGIN' "/out/$lib"; \
     done && \
     cp -a build/deps/onnxruntime/lib/libonnxruntime.so* /out/ && \
-    cp -r models /out/models
+    cp -r models /out/models && \
+    for f in /out/models/det/inference.onnx.gz /out/models/rec/inference.onnx.gz; do \
+      [ -f "$f" ] && gunzip -f "$f"; \
+    done
 
 FROM scratch AS cli-linux
 COPY --from=cli-linux-builder /out/ /

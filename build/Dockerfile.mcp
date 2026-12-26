@@ -31,7 +31,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build -mod=mod -ldflags='-s -w -r $ORIGIN' -o /out/doc-util-mcp ./cmd/mcp/
 
 # ── Runtime ─────────────────────────────────────────────────────
-FROM ubuntu:26.04
+FROM ubuntu:26.04 AS runtime
 
 ARG HTTP_PROXY=""
 ARG HTTPS_PROXY=""
@@ -59,8 +59,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 WORKDIR /app
 
-COPY --from=builder /out/doc-util-mcp /app/doc-util-mcp
-# ONNX Runtime shared lib (symlink chain preserved by BuildKit COPY).
+# 二进制不打包进镜像：由宿主机挂载 bin/doc-util-mcp:/app/doc-util-mcp 提供。
+# ENTRYPOINT 仍指向 /app/doc-util-mcp —— 未挂载时容器启动会直接报错。
 COPY build/deps/onnxruntime/lib/libonnxruntime.so* /app/
 COPY models /app/models
 # 模型以 .onnx.gz 或 .onnx.gz.part* 分片提交，构建期解压，避免每个容器启动时再解压。
@@ -77,3 +77,14 @@ RUN for d in /app/models/det /app/models/rec; do \
 ENV LOG_LEVEL=info
 
 ENTRYPOINT ["/app/doc-util-mcp"]
+
+# ── Binary-only export (incremental delivery) ───────────────────────
+# Exports just the compiled MCP binary so it can be bind-mounted over the
+# image's built-in copy during deployment.  The binary is built with
+# -r $ORIGIN, so /app/libonnxruntime.so* and /app/models resolve the same
+# way whether the binary comes from the image or from a host bind mount.
+#
+#   docker buildx build --target mcp-binary \
+#     --output type=local,dest=dist/bin -f build/Dockerfile.mcp .
+FROM scratch AS mcp-binary
+COPY --from=builder /out/doc-util-mcp /doc-util-mcp

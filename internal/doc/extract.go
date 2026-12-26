@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -23,6 +24,8 @@ const (
 	nsW = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 	nsA = "http://schemas.openxmlformats.org/drawingml/2006/main"
 	nsR = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	nsV = "urn:schemas-microsoft-com:vml"
+	nsO = "urn:schemas-microsoft-com:office:office"
 )
 
 // ── Public types ──────────────────────────────────────────────────────────────
@@ -183,15 +186,17 @@ func (c *ConfTracker) Result() *ExtractResult {
 
 // ── DOCX text extraction ──────────────────────────────────────────────────────
 
-// DocxSegment represents a content segment inside word/document.xml.
+// DocxSegment represents a content segment inside a WordprocessingML part.
 // A segment is either a text paragraph or an embedded image reference.
 type DocxSegment struct {
 	Text  string // paragraph text (may be empty for image-only runs)
-	Image string // rId of the image in the .rels file, e.g. "rId5"
+	Image string // image reference: an rId ("rId5") to resolve via the part's
+	// .rels, or a package-relative path (VML src="media/image1.png").
 }
 
-// ExtractDocxText extracts text from a DOCX by reading the main document
-// body and OCR-ing any embedded images in document order.
+// ExtractDocxText extracts text from a DOCX by reading the main document body
+// plus headers, footers, footnotes and endnotes, and OCR-ing any embedded
+// images in document order.
 func ExtractDocxText(ctx context.Context, path string) (*ExtractResult, error) {
 	zr, err := zip.OpenReader(path)
 	if err != nil {
@@ -199,24 +204,6 @@ func ExtractDocxText(ctx context.Context, path string) (*ExtractResult, error) {
 	}
 	defer zr.Close()
 
-	// 1. Parse word/_rels/document.xml.rels → rId → media path.
-	relTargets, err := ParseRels(zr)
-	if err != nil {
-		return nil, fmt.Errorf("parse rels: %w", err)
-	}
-
-	// 2. Read word/document.xml and collect segments in document order.
-	docFile, err := OpenZipFile(zr, "word/document.xml")
-	if err != nil {
-		return nil, fmt.Errorf("open document.xml: %w", err)
-	}
-	segments, err := ParseDocumentXML(docFile)
-	docFile.Close()
-	if err != nil {
-		return nil, fmt.Errorf("parse document.xml: %w", err)
-	}
-
-	// 3. Walk segments: text → AddNative; image → OCR + seal → AddOCR.
 	var ocrEngine *ocr.Engine
 	var sealDetector *ocr.SealDetector
 	defer func() {
@@ -229,24 +216,99 @@ func ExtractDocxText(ctx context.Context, path string) (*ExtractResult, error) {
 	}()
 	tr := &ConfTracker{}
 
+	// 1. Main document body.
+	if err := extractDocxPart(ctx, zr, "word/document.xml", tr, &ocrEngine, &sealDetector); err != nil {
+		return nil, err
+	}
+
+	// 2. Headers and footers (word/header*.xml, word/footer*.xml). These are
+	// referenced from the body via <w:headerReference>/<w:footerReference>, but
+	// enumerating every header*/footer* part directly is simpler and captures
+	// parts that are orphaned (not referenced by any section).
+	if err := extractDocxPartsByPrefix(ctx, zr, "word/header", tr, &ocrEngine, &sealDetector); err != nil {
+		return nil, err
+	}
+	if err := extractDocxPartsByPrefix(ctx, zr, "word/footer", tr, &ocrEngine, &sealDetector); err != nil {
+		return nil, err
+	}
+
+	// 3. Footnotes and endnotes.
+	if err := extractDocxPart(ctx, zr, "word/footnotes.xml", tr, &ocrEngine, &sealDetector); err != nil {
+		return nil, err
+	}
+	if err := extractDocxPart(ctx, zr, "word/endnotes.xml", tr, &ocrEngine, &sealDetector); err != nil {
+		return nil, err
+	}
+
+	return tr.Result(), nil
+}
+
+// extractDocxPartsByPrefix processes every zip entry whose name matches
+// prefix and has a ".xml" extension (e.g. word/header1.xml). Missing parts are
+// silently skipped.
+func extractDocxPartsByPrefix(ctx context.Context, zr *zip.ReadCloser, prefix string, tr *ConfTracker, enginePtr **ocr.Engine, sealPtr **ocr.SealDetector) error {
+	// Gather matching entries first; zip has no directory listing API, so walk
+	// the central directory.
+	var names []string
+	for _, f := range zr.File {
+		name := f.Name
+		if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".xml") {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := extractDocxPart(ctx, zr, name, tr, enginePtr, sealPtr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// extractDocxPart extracts text and images from a single WordprocessingML part
+// (document.xml, a header, a footer, a footnote or endnote part).
+func extractDocxPart(ctx context.Context, zr *zip.ReadCloser, partName string, tr *ConfTracker, enginePtr **ocr.Engine, sealPtr **ocr.SealDetector) error {
+	// Resolve the part's own relationships: word/document.xml → word/_rels/
+	// document.xml.rels, word/header1.xml → word/_rels/header1.xml.rels, etc.
+	relTargets := map[string]string{}
+	if relsName := relsPathForPart(partName); relsName != "" {
+		if rels, err := parseRelsFromZip(zr, relsName); err == nil {
+			relTargets = rels
+		} else {
+			slog.WarnContext(ctx, "parse rels failed", "part", partName, "rels", relsName, "error", err)
+		}
+	}
+
+	f, err := OpenZipFile(zr, partName)
+	if err != nil {
+		// Missing optional part (e.g. no footnotes) is not an error.
+		if strings.Contains(err.Error(), "not found") {
+			return nil
+		}
+		return fmt.Errorf("open %s: %w", partName, err)
+	}
+	segments, err := ParseDocumentXML(f)
+	f.Close()
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", partName, err)
+	}
+
 	for _, seg := range segments {
 		if seg.Text != "" {
 			tr.AddNative([]string{seg.Text})
 			continue
 		}
-
-		// Image segment.
 		if seg.Image == "" {
 			continue
 		}
 
-		mediaPath, ok := relTargets[seg.Image]
+		mediaPath, ok := resolveImageRef(seg.Image, partName, relTargets)
 		if !ok {
-			slog.WarnContext(ctx, "docx image relationship not found", "rId", seg.Image)
+			slog.WarnContext(ctx, "docx image relationship not found", "part", partName, "ref", seg.Image)
 			continue
 		}
 
-		ocrLines, conf, sealTexts, sealDetected, err := ocrImageWithSealFromZip(ctx, zr, mediaPath, &ocrEngine, &sealDetector)
+		ocrLines, conf, sealTexts, sealDetected, err := ocrImageWithSealFromZip(ctx, zr, mediaPath, enginePtr, sealPtr)
 		if err != nil {
 			// Skip images that cannot be decoded (e.g. EMF/WMF)
 			// or produced no text and no seals.
@@ -262,19 +324,60 @@ func ExtractDocxText(ctx context.Context, path string) (*ExtractResult, error) {
 		}
 	}
 
-	return tr.Result(), nil
+	return nil
+}
+
+// relsPathForPart derives the .rels path for a given part, e.g.
+// "word/document.xml" → "word/_rels/document.xml.rels",
+// "word/header1.xml"  → "word/_rels/header1.xml.rels".
+func relsPathForPart(partName string) string {
+	dir := filepath.Dir(partName)
+	base := filepath.Base(partName)
+	return filepath.ToSlash(filepath.Join(dir, "_rels", base+".rels"))
+}
+
+// resolveImageRef resolves a segment image reference to a package-relative zip
+// entry path. References that begin with "rId" (or look like a relationship id
+// generally) are resolved via the part's rels map; anything else is treated as
+// an already-package-relative path (e.g. a VML src attribute that was
+// normalised by vmlSrcToPackagePath).
+func resolveImageRef(ref, partName string, relTargets map[string]string) (string, bool) {
+	if ref == "" {
+		return "", false
+	}
+	// Relationship ids are "rId1", "rId5", etc. Anything else is a path.
+	if target, ok := relTargets[ref]; ok {
+		return target, true
+	}
+	// A bare package-relative path (VML src, already normalised). Leave it
+	// as-is; it is already package-relative.
+	if strings.HasPrefix(ref, "word/") || strings.HasPrefix(ref, "media/") || strings.HasPrefix(ref, "/") {
+		return strings.TrimPrefix(ref, "/"), true
+	}
+	return "", false
+}
+
+// vmlSrcToPackagePath converts a VML src="..." value to a package-relative
+// path. VML src may be relative to the part directory, so "media/image1.png"
+// (relative to word/) becomes "word/media/image1.png"; an already-package
+// absolute path ("/word/media/image1.png") is normalised by resolveRelsTarget.
+func vmlSrcToPackagePath(src string) string {
+	src = strings.TrimSpace(src)
+	if src == "" {
+		return ""
+	}
+	return resolveRelsTarget(src)
 }
 
 // ── DOCX parsing helpers ──────────────────────────────────────────────────────
 
-// ParseRels reads word/_rels/document.xml.rels and returns a map from rId
-// (e.g. "rId5") to the target path (e.g. "media/image1.png").
-func ParseRels(zr *zip.ReadCloser) (map[string]string, error) {
-	const relsFile = "word/_rels/document.xml.rels"
-
+// parseRelsFromZip reads a .rels file (e.g. "word/_rels/document.xml.rels") and
+// returns a map from relationship id (e.g. "rId5") to its resolved target path
+// inside the package. Targets are resolved relative to the part directory.
+func parseRelsFromZip(zr *zip.ReadCloser, relsFile string) (map[string]string, error) {
 	f, err := OpenZipFile(zr, relsFile)
 	if err != nil {
-		// No rels file means no images, which is valid.
+		// No rels file means no relationships, which is valid.
 		return map[string]string{}, nil
 	}
 	defer f.Close()
@@ -297,23 +400,32 @@ func ParseRels(zr *zip.ReadCloser) (map[string]string, error) {
 		return nil, fmt.Errorf("unmarshal %s: %w", relsFile, err)
 	}
 
-	// Resolve targets relative to the "word/" directory, mirroring the OPC
-	// relationship-resolution rules.  Relationship targets are URIs; for the
-	// common case of "media/image1.png" the target resolves to
-	// "word/media/image1.png" inside the package.  A leading "/" is an
-	// absolute package path and is used as-is (minus the slash).  External
-	// targets (starting with a scheme) are left untouched for the caller to
-	// handle.
+	// The part's directory is the .rels file's parent's parent:
+	// "word/_rels/document.xml.rels" → "word".
+	partDir := filepath.Dir(filepath.Dir(relsFile))
+
+	// Resolve targets relative to the part directory, mirroring OPC
+	// relationship-resolution rules. Relationship targets are URIs; for the
+	// common case of "media/image1.png" from a word/ part the target resolves
+	// to "word/media/image1.png". A leading "/" is an absolute package path
+	// (minus the slash). External targets (with a scheme) are left untouched.
 	out := make(map[string]string, len(rels.Rels))
 	for _, r := range rels.Rels {
-		out[r.ID] = resolveRelsTarget(r.Target)
+		out[r.ID] = resolveRelsTargetRelative(r.Target, partDir)
 	}
 	return out, nil
 }
 
-// resolveRelsTarget resolves a relationship target URI to a package-internal
-// zip entry path.
+// resolveRelsTarget resolves a relationship target URI relative to the "word/"
+// directory (the default part directory for document.xml). Kept for backwards
+// compatibility with callers that pass targets already scoped to word/.
 func resolveRelsTarget(target string) string {
+	return resolveRelsTargetRelative(target, "word")
+}
+
+// resolveRelsTargetRelative resolves a relationship target URI to a
+// package-internal zip entry path, relative to the given part directory.
+func resolveRelsTargetRelative(target, partDir string) string {
 	if target == "" {
 		return ""
 	}
@@ -325,31 +437,59 @@ func resolveRelsTarget(target string) string {
 	if strings.HasPrefix(target, "/") {
 		return strings.TrimLeft(target, "/")
 	}
-	return filepath.Join("word", target)
+	return filepath.ToSlash(filepath.Join(partDir, target))
 }
 
 // ParseDocumentXML extracts text and image references from a DOCX
 // document.xml body, preserving document order.
 //
 // It walks the XML tree with xml.Decoder, collecting <w:t> text runs within
-// each <w:p> paragraph and detecting <a:blip> elements whose r:embed
-// attribute references an image.  Each paragraph becomes one segment: text,
-// an image, or (rarely) both when a paragraph mixes runs and a drawing.
+// each <w:p> paragraph and detecting image references (<a:blip> and VML
+// <v:imagedata>). Each paragraph becomes one segment: text, an image, or
+// (rarely) both when a paragraph mixes runs and a drawing.
+//
+// Beyond the main body flow, it also descends into:
+//   - <w:txbxContent> — text boxes (VML and DrawingML both wrap their text in
+//     this element), so boxed text is extracted instead of dropped.
+//   - <w:tbl> — tables; each cell's paragraphs are extracted in order.
+//
+// Text-level markup is handled too: <w:tab/> and <w:cr/> emit a tab/newline,
+// <w:br/> emits a newline, and <w:sym w:char="…"/> / <w:noBreakHyphen/> emit
+// their glyph characters (the hyphen elements are preserved to keep compound
+// words intact).
 func ParseDocumentXML(r io.Reader) ([]DocxSegment, error) {
 	decoder := xml.NewDecoder(r)
+	segments := []DocxSegment{}
+	if err := parseWordprocessingMLBody(decoder, &segments); err != nil {
+		return nil, err
+	}
+	return segments, nil
+}
 
-	var segments []DocxSegment
+// parseWordprocessingMLBody parses tokens until the end of the current XML
+// subtree, appending the text/image segments it finds to segments. It is
+// called recursively for text boxes and table cells.
+func parseWordprocessingMLBody(decoder *xml.Decoder, segments *[]DocxSegment) error {
 	var curText strings.Builder
 	var imageRIDs []string
 	var inP, inT bool
 
+	flushParagraph := func() {
+		if !inP {
+			return
+		}
+		FlushParagraph(segments, &curText, imageRIDs)
+		inP = false
+		inT = false
+	}
+
 	for {
 		tok, err := decoder.Token()
 		if err == io.EOF {
-			break
+			return nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		switch t := tok.(type) {
@@ -370,8 +510,43 @@ func ParseDocumentXML(r io.Reader) ([]DocxSegment, error) {
 					curText.WriteByte('\n')
 				}
 
+			case t.Name.Space == nsW && t.Name.Local == "cr":
+				// Carriage return inside a run.
+				if inP {
+					curText.WriteByte('\n')
+				}
+
+			case t.Name.Space == nsW && t.Name.Local == "tab":
+				// Tab character inside a run.
+				if inP {
+					curText.WriteByte('\t')
+				}
+
+			case t.Name.Space == nsW && t.Name.Local == "sym":
+				// <w:sym w:char="F0B7"/> — a symbol run with an explicit glyph.
+				if inP {
+					for _, attr := range t.Attr {
+						if attr.Name.Space == nsW && attr.Name.Local == "char" {
+							curText.WriteString(attr.Value)
+						}
+					}
+				}
+
+			case t.Name.Space == nsW && t.Name.Local == "noBreakHyphen":
+				// Non-breaking hyphen.
+				if inP {
+					curText.WriteByte('-')
+				}
+
+			case t.Name.Space == nsW && t.Name.Local == "softHyphen":
+				// Soft hyphen: represent it so the word stays joinable but the
+				// break location is preserved.
+				if inP {
+					curText.WriteRune('­')
+				}
+
 			case t.Name.Space == nsA && t.Name.Local == "blip":
-				// Image reference: r:embed="rId5".
+				// DrawingML image reference: r:embed="rId5".
 				if inP {
 					for _, attr := range t.Attr {
 						if attr.Name.Space == nsR && attr.Name.Local == "embed" {
@@ -379,16 +554,53 @@ func ParseDocumentXML(r io.Reader) ([]DocxSegment, error) {
 						}
 					}
 				}
+
+			case t.Name.Space == nsV && t.Name.Local == "imagedata":
+				// Legacy VML image references. Word has historically emitted
+				// several flavours of this element:
+				//
+				//   <v:imagedata r:id="rId5"/>                       (most common)
+				//   <v:imagedata o:relid="rId5"/>                    (older Word)
+				//   <v:imagedata src="media/image1.png"/>            (rare; direct path)
+				//
+				// The first two resolve through word/_rels/document.xml.rels;
+				// the last carries a package path directly and is stored as-is
+				// so ExtractDocxText can open it without a relationship entry.
+				if inP {
+					for _, attr := range t.Attr {
+						switch {
+						case attr.Name.Space == nsR && (attr.Name.Local == "id" || attr.Name.Local == "embed"):
+							imageRIDs = append(imageRIDs, attr.Value)
+						case attr.Name.Space == nsO && attr.Name.Local == "relid":
+							imageRIDs = append(imageRIDs, attr.Value)
+						case attr.Name.Space == "" && attr.Name.Local == "src":
+							imageRIDs = append(imageRIDs, vmlSrcToPackagePath(attr.Value))
+						}
+					}
+				}
+
+			case t.Name.Space == nsW && t.Name.Local == "txbxContent":
+				// A text box's contents. The <w:p> that holds the box has
+				// already been flushed; recursively parse the boxed paragraphs
+				// so their text is preserved in order.
+				flushParagraph()
+				if err := parseWordprocessingMLBody(decoder, segments); err != nil {
+					return err
+				}
+
+			case t.Name.Space == nsW && t.Name.Local == "tc":
+				// A table cell. Its paragraphs are independent of the outer
+				// flow, so flush the current paragraph first and recurse.
+				flushParagraph()
+				if err := parseWordprocessingMLBody(decoder, segments); err != nil {
+					return err
+				}
 			}
 
 		case xml.EndElement:
 			switch {
 			case t.Name.Space == nsW && t.Name.Local == "p":
-				if inP {
-					FlushParagraph(&segments, &curText, imageRIDs)
-				}
-				inP = false
-				inT = false
+				flushParagraph()
 
 			case t.Name.Space == nsW && t.Name.Local == "t":
 				inT = false
@@ -400,8 +612,6 @@ func ParseDocumentXML(r io.Reader) ([]DocxSegment, error) {
 			}
 		}
 	}
-
-	return segments, nil
 }
 
 // FlushParagraph appends the accumulated paragraph content as segments (text

@@ -68,6 +68,11 @@ func resizeToMultipleOf32(src *Mat, limitSideLen int, limitType string, maxSideL
 	h := src.Rows()
 	w := src.Cols()
 
+	// Always scale so the short/long side is limitSideLen.  Document scans
+	// often arrive at 300 DPI (~2500 px short side), well above the
+	// detection model's training resolution (~736 px).  Running at full
+	// resolution wastes memory (single-page tensor >100 MB instead of
+	// ~5 MB) with no accuracy gain for text detection on A4 documents.
 	ratio := 1.0
 	switch limitType {
 	case "max":
@@ -75,13 +80,9 @@ func resizeToMultipleOf32(src *Mat, limitSideLen int, limitType string, maxSideL
 			ratio = float64(limitSideLen) / float64(maxInt(h, w))
 		}
 	case "min":
-		if minInt(h, w) < limitSideLen {
-			ratio = float64(limitSideLen) / float64(minInt(h, w))
-		}
+		ratio = float64(limitSideLen) / float64(minInt(h, w))
 	default: // "min"
-		if minInt(h, w) < limitSideLen {
-			ratio = float64(limitSideLen) / float64(minInt(h, w))
-		}
+		ratio = float64(limitSideLen) / float64(minInt(h, w))
 	}
 
 	newH := int(float64(h) * ratio)

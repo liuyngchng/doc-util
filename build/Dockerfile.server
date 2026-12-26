@@ -23,7 +23,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build -mod=mod -ldflags='-s -w -r $ORIGIN' -o /out/doc-util ./cmd/server/
 
 # ── Runtime ─────────────────────────────────────────────────────
-FROM ubuntu:26.04
+FROM ubuntu:26.04 AS runtime
 
 ARG HTTP_PROXY=""
 ARG HTTPS_PROXY=""
@@ -52,8 +52,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 WORKDIR /app
 
-COPY --from=builder /out/doc-util /app/doc-util
-# ONNX Runtime shared lib (symlink chain preserved by BuildKit COPY).
+# 二进制不打包进镜像：由宿主机挂载 bin/doc-util:/app/doc-util 提供。
+# ENTRYPOINT 仍指向 /app/doc-util —— 未挂载时容器启动会直接报错
+# "exec: /app/doc-util: no such file or directory"，版本来源唯一、无歧义。
 COPY build/deps/onnxruntime/lib/libonnxruntime.so* /app/
 COPY models /app/models
 # 模型以 .onnx.gz 或 .onnx.gz.part* 分片提交，构建期解压，避免每个容器启动时再解压。
@@ -86,3 +87,14 @@ ENV CACHE_TTL_HOURS=168
 VOLUME ["/app/logs", "/app/cache"]
 EXPOSE 20002
 ENTRYPOINT ["/app/doc-util"]
+
+# ── Binary-only export (incremental delivery) ───────────────────────
+# Exports just the compiled server binary so it can be bind-mounted over
+# the image's built-in copy during deployment.  The binary is built with
+# -r $ORIGIN, so /app/libonnxruntime.so* and /app/models resolve the same
+# way whether the binary comes from the image or from a host bind mount.
+#
+#   docker buildx build --target server-binary \
+#     --output type=local,dest=dist/bin -f build/Dockerfile.server .
+FROM scratch AS server-binary
+COPY --from=builder /out/doc-util /doc-util

@@ -120,11 +120,24 @@ echo ""
 echo "=== Building doc-util-mcp:$VERSION (multi-stage, BuildKit) ==="
 docker buildx build \
   --load \
+  --target runtime \
   "${BUILD_ARGS[@]}" \
   ${PROGRESS:+"$PROGRESS"} \
   -t "doc-util-mcp:$VERSION" \
   -f build/Dockerfile.mcp \
   .
+
+# ── Export binary for incremental delivery ──────────────────────
+mkdir -p "$SCRIPT_DIR/dist/bin"
+echo ""
+echo "=== Exporting MCP binary (incremental delivery) ==="
+docker buildx build \
+  --target mcp-binary \
+  --output "type=local,dest=$SCRIPT_DIR/dist/bin" \
+  ${PROGRESS:+"$PROGRESS"} \
+  -f build/Dockerfile.mcp \
+  .
+echo "  dist/bin/doc-util-mcp  ($(du -h "$SCRIPT_DIR/dist/bin/doc-util-mcp" | cut -f1))"
 
 # 构建成功后清理悬空镜像（可用 --no-prune 跳过）
 if $PRUNE; then

@@ -135,11 +135,25 @@ echo ""
 echo "=== Building doc-util:$VERSION (multi-stage, BuildKit) ==="
 docker buildx build \
   --load \
+  --target runtime \
   "${BUILD_ARGS[@]}" \
   ${PROGRESS:+"$PROGRESS"} \
   -t "doc-util:$VERSION" \
   -f build/Dockerfile.server \
   .
+
+# ── Export binary for incremental delivery ──────────────────────
+# 日常改 Go 代码只需把这个二进制挂载到宿主机，不用重发镜像。
+mkdir -p "$SCRIPT_DIR/dist/bin"
+echo ""
+echo "=== Exporting server binary (incremental delivery) ==="
+docker buildx build \
+  --target server-binary \
+  --output "type=local,dest=$SCRIPT_DIR/dist/bin" \
+  ${PROGRESS:+"$PROGRESS"} \
+  -f build/Dockerfile.server \
+  .
+echo "  dist/bin/doc-util  ($(du -h "$SCRIPT_DIR/dist/bin/doc-util" | cut -f1))"
 
 # Clean up staged certs from dist/ (keep certs/ as durable assets).
 rm -f "$SCRIPT_DIR/dist/cert.pem" "$SCRIPT_DIR/dist/key.pem"

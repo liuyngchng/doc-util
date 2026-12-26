@@ -35,10 +35,21 @@ docker stop "$CONTAINER" 2>/dev/null || true
 docker rm "$CONTAINER" 2>/dev/null || true
 
 echo "正在创建容器 $CONTAINER ..."
+mkdir -p "$SCRIPT_DIR/logs"
+
+# 二进制不打进镜像，必须由宿主机挂载提供。
+BIN_PATH="$SCRIPT_DIR/bin/doc-util-mcp"
+if [ ! -f "$BIN_PATH" ]; then
+  echo "错误：未找到二进制 $BIN_PATH" >&2
+  echo "请先执行 ./build/build_mcp.sh 生成 dist/bin/doc-util-mcp，并通过 delivery.sh 分发到服务器 bin/ 目录。" >&2
+  exit 1
+fi
+
 docker run -dit --name "$CONTAINER" \
   --restart unless-stopped \
   --security-opt seccomp=unconfined \
   --network llm_net \
+  -v "$BIN_PATH:/app/doc-util-mcp:ro" \
   -v "$SCRIPT_DIR/logs:/app/logs" \
   -e LOG_LEVEL=info \
   "$IMAGE"

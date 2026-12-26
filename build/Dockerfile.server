@@ -61,7 +61,9 @@ RUN for d in /app/models/det /app/models/rec; do \
       if [ -f "$d/inference.onnx.gz" ]; then \
         gunzip -f "$d/inference.onnx.gz"; \
       elif ls "$d"/inference.onnx.gz.part* >/dev/null 2>&1; then \
-        cat "$d"/inference.onnx.gz.part* > "$d/inference.onnx.gz" && gunzip -f "$d/inference.onnx.gz"; \
+        cat "$d"/inference.onnx.gz.part* > "$d/inference.onnx.gz" && \
+        gunzip -f "$d/inference.onnx.gz" && \
+        rm -f "$d"/inference.onnx.gz.part*; \
       fi; \
     done
 

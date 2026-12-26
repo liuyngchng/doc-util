@@ -7,24 +7,73 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
-// ReadModelBytes reads the ONNX model file, automatically decompressing a
-// .onnx.gz file when the plain .onnx does not exist.  The decompressed file
-// is cached on disk so subsequent loads skip the decompression step.
+// ReadModelBytes reads the ONNX model file.  Resolution order:
+//  1. plain .onnx (already decompressed on disk)
+//  2. .onnx.gz (single compressed file)
+//  3. .onnx.gz.partaa / .partab / … (split compressed parts, concatenated first)
+//
+// The decompressed file is cached on disk so subsequent loads skip the
+// decompression step.
 func ReadModelBytes(path string) ([]byte, error) {
 	// Fast path: plain file exists.
 	if _, err := os.Stat(path); err == nil {
 		return os.ReadFile(path)
 	}
 
-	// Try .gz fallback.
+	// Single .gz fallback.
 	gzPath := path + ".gz"
-	if _, err := os.Stat(gzPath); os.IsNotExist(err) {
-		return nil, fmt.Errorf("model not found: %s (or %s)", path, gzPath)
+	if _, err := os.Stat(gzPath); err == nil {
+		return decompressModel(path, gzPath)
 	}
 
+	// Split .gz parts (.partaa, .partab, …).
+	parts := findModelParts(path + ".gz.part")
+	if len(parts) == 0 {
+		return nil, fmt.Errorf("model not found: %s (or %s / %s.part*)", path, gzPath, gzPath)
+	}
+
+	joined, err := os.CreateTemp(filepath.Dir(path), "model-part-*.gz")
+	if err != nil {
+		return nil, fmt.Errorf("create temp for parts: %w", err)
+	}
+	tmpName := joined.Name()
+	defer os.Remove(tmpName)
+
+	for _, p := range parts {
+		f, err := os.Open(p)
+		if err != nil {
+			joined.Close()
+			return nil, fmt.Errorf("open part %s: %w", p, err)
+		}
+		_, err = io.Copy(joined, f)
+		f.Close()
+		if err != nil {
+			joined.Close()
+			return nil, fmt.Errorf("concat part %s: %w", p, err)
+		}
+	}
+	if err := joined.Close(); err != nil {
+		return nil, fmt.Errorf("close joined parts: %w", err)
+	}
+
+	return decompressModel(path, tmpName)
+}
+
+// findModelParts returns matching .part* files for the given prefix, sorted.
+func findModelParts(prefix string) []string {
+	dir := filepath.Dir(prefix)
+	base := filepath.Base(prefix)
+	matches, _ := filepath.Glob(filepath.Join(dir, base+"*"))
+	sort.Strings(matches)
+	return matches
+}
+
+// decompressModel gunzips src into path and returns the file bytes.
+func decompressModel(path, gzPath string) ([]byte, error) {
 	f, err := os.Open(gzPath)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", gzPath, err)
@@ -54,13 +103,16 @@ func ReadModelBytes(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-// modelExists reports whether a model is available, either as plain .onnx or
-// compressed .onnx.gz.
+// modelExists reports whether a model is available, as plain .onnx, .onnx.gz,
+// or split .onnx.gz.part*.
 func modelExists(path string) bool {
 	if _, err := os.Stat(path); err == nil {
 		return true
 	}
 	if _, err := os.Stat(path + ".gz"); err == nil {
+		return true
+	}
+	if len(findModelParts(path+".gz.part")) > 0 {
 		return true
 	}
 	return false

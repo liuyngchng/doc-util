@@ -63,9 +63,13 @@ COPY --from=builder /out/doc-util-mcp /app/doc-util-mcp
 # ONNX Runtime shared lib (symlink chain preserved by BuildKit COPY).
 COPY build/deps/onnxruntime/lib/libonnxruntime.so* /app/
 COPY models /app/models
-# 模型以 .onnx.gz 提交，构建期解压，避免每个容器启动时再解压。
-RUN for f in /app/models/det/inference.onnx.gz /app/models/rec/inference.onnx.gz; do \
-      [ -f "$f" ] && gunzip -f "$f"; \
+# 模型以 .onnx.gz 或 .onnx.gz.part* 分片提交，构建期解压，避免每个容器启动时再解压。
+RUN for d in /app/models/det /app/models/rec; do \
+      if [ -f "$d/inference.onnx.gz" ]; then \
+        gunzip -f "$d/inference.onnx.gz"; \
+      elif ls "$d"/inference.onnx.gz.part* >/dev/null 2>&1; then \
+        cat "$d"/inference.onnx.gz.part* > "$d/inference.onnx.gz" && gunzip -f "$d/inference.onnx.gz"; \
+      fi; \
     done
 
 ENV LOG_LEVEL=info

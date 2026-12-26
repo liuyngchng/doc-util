@@ -33,8 +33,12 @@ RUN mkdir -p /out && \
     done && \
     cp -a build/deps/onnxruntime/lib/libonnxruntime.so* /out/ && \
     cp -r models /out/models && \
-    for f in /out/models/det/inference.onnx.gz /out/models/rec/inference.onnx.gz; do \
-      [ -f "$f" ] && gunzip -f "$f"; \
+    for d in /out/models/det /out/models/rec; do \
+      if [ -f "$d/inference.onnx.gz" ]; then \
+        gunzip -f "$d/inference.onnx.gz"; \
+      elif ls "$d"/inference.onnx.gz.part* >/dev/null 2>&1; then \
+        cat "$d"/inference.onnx.gz.part* > "$d/inference.onnx.gz" && gunzip -f "$d/inference.onnx.gz"; \
+      fi; \
     done
 
 FROM scratch AS cli-linux

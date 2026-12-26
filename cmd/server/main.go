@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -476,6 +477,11 @@ func handleExtractTxt(w http.ResponseWriter, r *http.Request) {
 		"ocr_confidence", result.OCRConfidence,
 		"duration_ms", time.Since(start).Milliseconds(),
 	)
+
+	// Extraction allocates significant Go heap (DB postprocess, segmentation
+	// maps).  Trigger a GC cycle now so the heap shrinks before long idle
+	// gaps, rather than holding onto the peak until the next automatic GC.
+	runtime.GC()
 
 	data, err := json.Marshal(result)
 	if err != nil {

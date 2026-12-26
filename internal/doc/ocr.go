@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"docutil/internal/ocr"
 )
@@ -113,16 +114,22 @@ func RunSealDetection(ctx context.Context, sealPtr **ocr.SealDetector, engine *o
 	}
 	defer mat.Release()
 
+	sealStart := time.Now()
+	slog.InfoContext(ctx, "seal detection started")
+
 	// Stage 1: locate seal regions (whole seal).
 	regions, err := (*sealPtr).DetectSealRegions(mat)
 	if err != nil {
-		slog.WarnContext(ctx, "seal detection failed", "error", err)
+		slog.WarnContext(ctx, "seal detection failed", "error", err, "duration_ms", time.Since(sealStart).Milliseconds())
 		return nil, false
 	}
 	if len(regions) == 0 {
+		slog.InfoContext(ctx, "seal detection done (no seal found)", "duration_ms", time.Since(sealStart).Milliseconds())
 		return nil, false
 	}
 	detected = true
+
+	slog.InfoContext(ctx, "seal regions found", "region_count", len(regions))
 
 	// Stage 2: separate text segments inside each seal.
 	boxes, _, err := (*sealPtr).DetectSealText(mat)
@@ -152,6 +159,11 @@ func RunSealDetection(ctx context.Context, sealPtr **ocr.SealDetector, engine *o
 			sealTexts = append(sealTexts, CleanOCRLine(arc))
 		}
 	}
+
+	slog.InfoContext(ctx, "seal detection done",
+		"seal_text_count", len(sealTexts),
+		"duration_ms", time.Since(sealStart).Milliseconds(),
+	)
 
 	return sealTexts, detected
 }

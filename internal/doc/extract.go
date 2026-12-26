@@ -293,7 +293,24 @@ func extractDocxPart(ctx context.Context, zr *zip.ReadCloser, partName string, t
 		return fmt.Errorf("parse %s: %w", partName, err)
 	}
 
+	// Count text vs image segments for an upfront progress estimate.
+	var textCount, imgCount int
 	for _, seg := range segments {
+		if seg.Text != "" {
+			textCount++
+		} else if seg.Image != "" {
+			imgCount++
+		}
+	}
+	if textCount > 0 || imgCount > 0 {
+		slog.InfoContext(ctx, "docx part parsed",
+			"part", partName,
+			"text_segments", textCount,
+			"image_segments", imgCount,
+		)
+	}
+
+	for i, seg := range segments {
 		if seg.Text != "" {
 			tr.AddNative([]string{seg.Text})
 			continue
@@ -308,13 +325,34 @@ func extractDocxPart(ctx context.Context, zr *zip.ReadCloser, partName string, t
 			continue
 		}
 
+		imgStart := time.Now()
+		slog.InfoContext(ctx, "docx image OCR started",
+			"part", partName,
+			"image_index", i+1,
+			"image_total", len(segments),
+			"media", mediaPath,
+		)
+
 		ocrLines, conf, sealTexts, sealDetected, err := ocrImageWithSealFromZip(ctx, zr, mediaPath, enginePtr, sealPtr)
 		if err != nil {
 			// Skip images that cannot be decoded (e.g. EMF/WMF)
 			// or produced no text and no seals.
-			slog.WarnContext(ctx, "docx image OCR skipped", "media", mediaPath, "error", err)
+			slog.WarnContext(ctx, "docx image OCR skipped",
+				"media", mediaPath,
+				"error", err,
+				"duration_ms", time.Since(imgStart).Milliseconds(),
+			)
 			continue
 		}
+		slog.InfoContext(ctx, "docx image OCR done",
+			"part", partName,
+			"image_index", i+1,
+			"image_total", len(segments),
+			"media", mediaPath,
+			"text_chars", totalChars(ocrLines),
+			"seal_detected", sealDetected,
+			"duration_ms", time.Since(imgStart).Milliseconds(),
+		)
 		tr.AddOCR(ocrLines, conf)
 		if sealDetected {
 			tr.MarkSealDetected()
@@ -370,6 +408,15 @@ func vmlSrcToPackagePath(src string) string {
 }
 
 // ── DOCX parsing helpers ──────────────────────────────────────────────────────
+
+// totalChars returns the total rune count across all strings.
+func totalChars(lines []string) int {
+	n := 0
+	for _, l := range lines {
+		n += len([]rune(l))
+	}
+	return n
+}
 
 // parseRelsFromZip reads a .rels file (e.g. "word/_rels/document.xml.rels") and
 // returns a map from relationship id (e.g. "rId5") to its resolved target path

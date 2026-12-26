@@ -3,6 +3,8 @@ package pdf
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"docutil/internal/doc"
 	"docutil/internal/ocr"
@@ -61,11 +63,15 @@ func extractPDFText(ctx context.Context, path string) (*doc.ExtractResult, error
 		return &doc.ExtractResult{OCRConfidence: 1.0}, nil
 	}
 
+	slog.InfoContext(ctx, "pdf pages to process", "total_pages", numPages)
+
 	var ocrEngine *ocr.Engine
 	var sealDetector *ocr.SealDetector
 	tr := &doc.ConfTracker{}
 
 	for i := 0; i < numPages; i++ {
+		pageStart := time.Now()
+
 		pageText, err := fd.Text(i)
 		if err != nil {
 			return nil, fmt.Errorf("extract text page %d: %w", i+1, err)
@@ -82,9 +88,11 @@ func extractPDFText(ctx context.Context, path string) (*doc.ExtractResult, error
 			return nil, fmt.Errorf("render page %d: %w", i+1, err)
 		}
 
+		pageMode := "text"
 		if len(lines) > 0 {
 			tr.AddNative(lines)
 		} else {
+			pageMode = "ocr"
 			// No text layer — OCR. Initialise the engine first.
 			if ocrEngine == nil {
 				ocrEngine, err = doc.InitOCREngine()
@@ -101,6 +109,7 @@ func extractPDFText(ctx context.Context, path string) (*doc.ExtractResult, error
 		// Seal detection on every page.  It also needs the OCR engine for
 		// seal-text recognition, so initialise it best-effort when not
 		// already loaded (e.g. text-layer-only documents).
+		sealDetected := false
 		if ocrEngine == nil {
 			if eng, err := doc.InitOCREngine(); err == nil {
 				ocrEngine = eng
@@ -109,11 +118,20 @@ func extractPDFText(ctx context.Context, path string) (*doc.ExtractResult, error
 		}
 		if ocrEngine != nil {
 			sealTexts, detected := doc.RunSealDetection(ctx, &sealDetector, ocrEngine, img)
+			sealDetected = detected
 			if detected {
 				tr.MarkSealDetected()
 			}
 			tr.AddSeal(sealTexts)
 		}
+
+		slog.InfoContext(ctx, "pdf page done",
+			"page", i+1,
+			"page_total", numPages,
+			"mode", pageMode,
+			"seal_detected", sealDetected,
+			"duration_ms", time.Since(pageStart).Milliseconds(),
+		)
 
 		if i < numPages-1 {
 			tr.PageSep()

@@ -33,15 +33,17 @@ type PaddleOCRConfig struct {
 	RecScoreThresh   float32
 }
 
-// DefaultConfig returns PaddleOCR defaults.
+// DefaultConfig returns PaddleOCR defaults (tuned for PP-OCRv6).
+// DetResizeForTest is empty (null) in PP-OCRv6 inference.yml, which PaddleOCR
+// resolves to limit_side_len=736, limit_type="min".
 func DefaultConfig() PaddleOCRConfig {
 	return PaddleOCRConfig{
-		DetLimitSideLen:  64,
+		DetLimitSideLen:  736,
 		DetLimitType:     "min",
 		DetMaxSideLimit:  4000,
-		DetThresh:        0.3,
-		DetBoxThresh:     0.6,
-		DetUnclipRatio:   1.5,
+		DetThresh:        0.2,
+		DetBoxThresh:     0.45,
+		DetUnclipRatio:   1.4,
 		DetMaxCandidates: 3000,
 		DetUseDilation:   false,
 		RecScoreThresh:   0.0,

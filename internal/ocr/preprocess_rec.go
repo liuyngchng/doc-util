@@ -16,14 +16,14 @@ const (
 )
 
 // RecPreprocessBatch mirrors RecPreprocessor.preprocessBatch (Kotlin).
-// Converts crops from BGR→RGB, resizes to fixed height 48, normalizes to [-1, 1].
+// Converts crops to fixed height 48, normalizes to [-1, 1] with x/127.5-1.
+// Model expects BGR input (PaddleOCR standard: DecodeImage img_mode=BGR).
 func RecPreprocessBatch(crops []*Mat) (*RecPreprocessResult, error) {
-	// Step 1: BGR→RGB, resize to height=48
+	// Step 1: resize to height=48 (keep BGR, no color conversion)
 	var resizedMats []*Mat
 	for _, crop := range crops {
-		rgb := CvtColor(crop, COLOR_BGR2RGB)
-		h := rgb.Rows()
-		w := rgb.Cols()
+		h := crop.Rows()
+		w := crop.Cols()
 		aspectRatio := 1.0
 		if h > 0 {
 			aspectRatio = float64(w) / float64(h)
@@ -35,20 +35,15 @@ func RecPreprocessBatch(crops []*Mat) (*RecPreprocessResult, error) {
 		if newW < 1 {
 			newW = 1
 		}
-		dst := Resize(rgb, newW, recFixedHeight, INTER_LINEAR)
-		rgb.Release()
+		dst := Resize(crop, newW, recFixedHeight, INTER_LINEAR)
 		resizedMats = append(resizedMats, dst)
 	}
 
-	// Step 2: Convert to float, normalize: (x/255 - 0.5) / 0.5 = x/127.5 - 1
+	// Step 2: Convert to float
 	maxW := 0
 	var floatMats []*Mat
 	for _, mat := range resizedMats {
 		fm := ToFloat(mat)
-		// Use 3-channel scalar: divide by 127.5, subtract 1
-		DivideScalar(fm, 127.5)
-		SubtractScalar(fm, 1.0)
-
 		floatMats = append(floatMats, fm)
 		if mat.Cols() > maxW {
 			maxW = mat.Cols()
@@ -71,7 +66,9 @@ func RecPreprocessBatch(crops []*Mat) (*RecPreprocessResult, error) {
 	}
 
 	// Build tensor: [N, 3, 48, maxW]
-	// For each sample, we pack as [R_plane, G_plane, B_plane] with padding
+	// For each sample, we pack as [B_plane, G_plane, R_plane] with padding.
+	// Normalization (x/127.5 - 1) is done here in Go, because the C++ scalar
+	// operators (operator-= on CV_32FC3) only apply to the first channel.
 	channelSize := recFixedHeight * maxW
 	tensorData := make([]float32, n*3*channelSize)
 
@@ -81,31 +78,36 @@ func RecPreprocessBatch(crops []*Mat) (*RecPreprocessResult, error) {
 		matW := mat.Cols()
 
 		ch0, ch1, ch2 := Split(mat)
-		bufR := make([]float32, matH*matW)
-		bufG := make([]float32, matH*matW)
 		bufB := make([]float32, matH*matW)
-		ch0.GetFloat(bufR)
+		bufG := make([]float32, matH*matW)
+		bufR := make([]float32, matH*matW)
+		ch0.GetFloat(bufB)
 		ch1.GetFloat(bufG)
-		ch2.GetFloat(bufB)
+		ch2.GetFloat(bufR)
 		ch0.Release()
 		ch1.Release()
 		ch2.Release()
 
-		// Copy with padding (fill rest with 0, which is what default Scalar(0) padding gives)
-		baseR := (b * 3) * channelSize
+		// Copy with padding + normalize each channel: (x/127.5) - 1
+		// (fill rest with -1, matching PaddleOCR's padding_im = -1.0 default)
+		baseB := (b * 3) * channelSize
 		baseG := (b*3 + 1) * channelSize
-		baseB := (b*3 + 2) * channelSize
+		baseR := (b*3 + 2) * channelSize
 
 		for row := 0; row < recFixedHeight; row++ {
 			for col := 0; col < maxW; col++ {
 				idxFlat := row*maxW + col
 				if col < matW && row < matH {
 					srcIdx := row*matW + col
-					tensorData[baseR+idxFlat] = bufR[srcIdx]
-					tensorData[baseG+idxFlat] = bufG[srcIdx]
-					tensorData[baseB+idxFlat] = bufB[srcIdx]
+					tensorData[baseB+idxFlat] = bufB[srcIdx]/127.5 - 1.0
+					tensorData[baseG+idxFlat] = bufG[srcIdx]/127.5 - 1.0
+					tensorData[baseR+idxFlat] = bufR[srcIdx]/127.5 - 1.0
+				} else {
+					// Padding: PaddleOCR uses -1.0 for padded area (not 0)
+					tensorData[baseB+idxFlat] = -1.0
+					tensorData[baseG+idxFlat] = -1.0
+					tensorData[baseR+idxFlat] = -1.0
 				}
-				// else: leave as 0 (padding)
 			}
 		}
 		mat.Release()

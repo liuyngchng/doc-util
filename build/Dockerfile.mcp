@@ -53,9 +53,19 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     fonts-noto-cjk \
     fonts-arphic-ukai \
     fonts-arphic-uming \
+    fonts-wqy-microhei \
+    fonts-wqy-zenhei \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/apt/apt.conf.d/01proxy
+
+# 自定义字体（可选）：把 Windows 等私有字体放到 build/fonts/ 下即可打包进镜像，
+# 供 LibreOffice / fontconfig 渲染中文时使用（仅限内部使用，勿对外分发）。
+# fc-cache -f 让 fontconfig 立即索引新字体。
+COPY build/fonts /usr/local/share/fonts/custom
+RUN if ls /usr/local/share/fonts/custom/* >/dev/null 2>&1; then \
+        fc-cache -f /usr/local/share/fonts/custom; \
+    fi
 
 WORKDIR /app
 

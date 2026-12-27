@@ -55,9 +55,13 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 # 自定义字体（可选）：把 Windows 等私有字体放到 build/fonts/ 下即可打包进镜像，
 # 供 LibreOffice / fontconfig 渲染中文时使用（仅限内部使用，勿对外分发）。
+# 字体以 .gz 提交，构建期解压，避免原始大文件进 git 与构建上下文。
 # fc-cache -f 让 fontconfig 立即索引新字体。
 COPY build/fonts /usr/local/share/fonts/custom
-RUN if ls /usr/local/share/fonts/custom/* >/dev/null 2>&1; then \
+RUN for f in /usr/local/share/fonts/custom/*.gz; do \
+        [ -e "$f" ] && gunzip -f "$f"; \
+    done; \
+    if ls /usr/local/share/fonts/custom/* >/dev/null 2>&1; then \
         fc-cache -f /usr/local/share/fonts/custom; \
     fi
 

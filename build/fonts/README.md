@@ -1,10 +1,12 @@
 # 自定义字体目录
 
-把要打包进镜像的字体文件（`.ttf` / `.otf` / `.ttc`）放到本目录。
+把要打包进镜像的字体文件（`.ttf` / `.otf` / `.ttc`）以 **gzip 压缩形式**（`.gz`）
+放到本目录。构建 `Dockerfile.server` / `Dockerfile.mcp` 时会把本目录整体 COPY
+到镜像的 `/usr/local/share/fonts/custom`，构建期 `gunzip` 解压后执行
+`fc-cache -f`，LibreOffice 与 fontconfig 即可识别使用。
 
-构建 `Dockerfile.server` / `Dockerfile.mcp` 时会整体 COPY 到镜像的
-`/usr/local/share/fonts/custom` 并执行 `fc-cache -f`，LibreOffice 与
-fontconfig 即可识别使用。
+> 为什么压缩：这些字体合计约 119MB，直接入库/进构建上下文体积大；gzip 后约
+> 72MB。解压后的原始字体（`.ttf`/`.ttc`/`.otf`）已加入 `.gitignore`，勿入库。
 
 当前已放入的字体（来自 Windows 系统，**仅限内部使用，勿对外分发**）：
 

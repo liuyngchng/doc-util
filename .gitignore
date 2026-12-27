@@ -31,3 +31,8 @@ vendor/
 .DS_Store
 models/det/inference.onnx
 models/rec/inference.onnx
+
+# 字体以 .gz 提交，构建期解压；解压后的原始字体不入库
+build/fonts/*.ttf
+build/fonts/*.ttc
+build/fonts/*.otf

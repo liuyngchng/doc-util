@@ -7,6 +7,7 @@ HTTP 服务，接收 PDF / DOCX / .doc 文件，返回转换结果。提供五�
 | 端点 | 模式 | 产出 | 输入格式 |
 |------|------|------|----------|
 | `/convert/image` | 截图版 | `.docx` | PDF |
+| `/convert/image/legacy` | 截图版（WPS 兼容） | `.docx` | PDF |
 | `/convert/text` | 文字版 | `.text.docx` | PDF |
 | `/convert/doc` | .doc 转换 | `.docx` | .doc (OLE2) |
 | `/convert/pdf` | 转 PDF | `.pdf` | .docx (OOXML) / .doc (OLE2) |
@@ -89,7 +90,22 @@ hotwords=关键词1,关键词2;关键词3
 
 ---
 
-### 3. 文字版转换
+### 3. 截图版转换（WPS 兼容）
+
+```
+POST /convert/image/legacy
+Content-Type: multipart/form-data
+```
+
+与 `/convert/image` 行为一致（每页渲染为 JPEG 图片嵌入 DOCX、支持 hotwords 热词标注），区别在于**分页方式**：legacy 接口用 `<w:pageBreakBefore/>` 段落属性分页，而不是「空段落 + `<w:br w:type="page"/>`」。
+
+**适用场景**：客户/旧版 WPS 打开 `/convert/image` 产出的文档时，会在两页图片之间多出空白页（旧 WPS 不会折叠承载分页符的空段落）。legacy 接口消除了空段落，避免该问题。
+
+> 其余请求、响应、热词、错误码均与 `/convert/image` 相同，请参照上文第 2 节。
+
+---
+
+### 4. 文字版转换
 
 ```
 POST /convert/text
@@ -116,7 +132,7 @@ Content-Disposition: attachment; filename="xxx.text.docx"
 
 ---
 
-### 4. .doc 转 .docx
+### 5. .doc 转 .docx
 
 ```
 POST /convert/doc
@@ -148,7 +164,7 @@ Content-Disposition: attachment; filename="xxx.docx"
 
 ---
 
-### 5. Word / .doc 转 PDF
+### 6. Word / .doc 转 PDF
 
 ```
 POST /convert/pdf
@@ -190,7 +206,7 @@ Content-Disposition: inline; filename="xxx.pdf"
 
 ---
 
-### 6. 纯文本提取
+### 7. 纯文本提取
 
 ```
 POST /extract/txt
@@ -275,7 +291,7 @@ Content-Type: application/json; charset=utf-8
 
 ---
 
-### 7. 清理缓存
+### 8. 清理缓存
 
 ```
 DELETE /cache/clear
@@ -327,11 +343,11 @@ curl -X DELETE -k --noproxy "*" https://localhost:20002/cache/clear -w'\n'
 
 ## 缓存行为
 
-五个转换/提取接口（`/convert/image`、`/convert/text`、`/convert/doc`、`/convert/pdf`、`/extract/txt`）都会对结果做持久化缓存，命中后直接返回，不再重新渲染 / OCR / 调用 LibreOffice。
+五个转换/提取接口（`/convert/image`、`/convert/image/legacy`、`/convert/text`、`/convert/doc`、`/convert/pdf`、`/extract/txt`）都会对结果做持久化缓存，命中后直接返回，不再重新渲染 / OCR / 调用 LibreOffice。
 
 - **缓存键**：基于上传文件的 **SHA-256 内容哈希**。文件名不同但内容相同会命中同一缓存；内容不同但文件名相同则各自独立。
-- **接口隔离**：五个接口使用独立的缓存桶（bucket），同一文件在 `/convert/image` 与 `/convert/text` 的缓存互不干扰。
-- **热词参与**：`/convert/image` 的缓存键会额外纳入规范化后的热词集合（排序 + 小写 + 去重），因此相同文件 + 相同热词命中，热词不同则各自缓存。
+- **接口隔离**：六个接口使用独立的缓存桶（bucket），同一文件在 `/convert/image` 与 `/convert/text` 的缓存互不干扰。`/convert/image` 与 `/convert/image/legacy` 也各自独立（分页方式不同，产物字节不同）。
+- **热词参与**：`/convert/image` 与 `/convert/image/legacy` 的缓存键会额外纳入规范化后的热词集合（排序 + 小写 + 去重），因此相同文件 + 相同热词命中，热词不同则各自缓存。
 - **过期与淘汰**：缓存条目有效期 `CACHE_TTL_HOURS`（默认 168 小时 = 7 天）；总容量超过 `CACHE_MAX_MB`（默认 2 GiB）时，按最旧条目优先淘汰。
 - **存储**：使用 [bbolt](https://github.com/etcd-io/bbolt) 单文件数据库（`CACHE_DB`），持久化在进程重启之间保留。Docker 部署时挂载到 `/app/cache`。
 
@@ -348,6 +364,14 @@ curl -s -k --noproxy "*" https://localhost:20002/health -w'\n'
 
 ```bash
 curl -X POST -k --noproxy "*" https://localhost:20002/convert/image \
+  -F "file=@input.pdf" \
+  -o output.docx -w'\n'
+```
+
+### 截图版转换（WPS 兼容）
+
+```bash
+curl -X POST -k --noproxy "*" https://localhost:20002/convert/image/legacy \
   -F "file=@input.pdf" \
   -o output.docx -w'\n'
 ```

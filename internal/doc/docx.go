@@ -122,12 +122,18 @@ func (b *DocxBuilder) buildDocumentXML() string {
 	out.WriteString(` xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">` + "\n")
 	out.WriteString(`<w:body>` + "\n")
 
+	// A4 page size in EMU (11906 × 16838 twips).
+	const pageEMUx = 7560310
+	const pageEMUy = 10692130
+
 	for i, img := range b.images {
 		rID := i + 1
 		cx := pxToEMU(img.Width)
 		cy := pxToEMU(img.Height)
-		maxCX := pxToEMU(718)
-		maxCY := pxToEMU(1010)
+
+		// Scale the image to fill the full page (margins are zeroed below).
+		maxCX := pageEMUx
+		maxCY := pageEMUy
 
 		if cx > maxCX || cy > maxCY {
 			scaleX := float64(maxCX) / float64(cx)
@@ -179,7 +185,7 @@ func (b *DocxBuilder) buildDocumentXML() string {
 
 	out.WriteString(`  <w:sectPr>` + "\n")
 	out.WriteString(`    <w:pgSz w:w="11906" w:h="16838"/>` + "\n")
-	out.WriteString(`    <w:pgMar w:top="567" w:right="567" w:bottom="567" w:left="567"/>` + "\n")
+	out.WriteString(`    <w:pgMar w:top="0" w:right="0" w:bottom="0" w:left="0"/>` + "\n")
 	out.WriteString(`  </w:sectPr>` + "\n")
 	out.WriteString(`</w:body>` + "\n")
 	out.WriteString(`</w:document>` + "\n")

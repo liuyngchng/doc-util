@@ -42,6 +42,17 @@ func ConvertWithHotwords(pdfPath string, mode doc.ConvertMode, hotwords []string
 // cancellation. Long-running conversions check ctx.Err() between pages and
 // return early with the context error when cancelled.
 func ConvertContext(ctx context.Context, pdfPath string, mode doc.ConvertMode, hotwords []string, progressFn func(float64)) (string, error) {
+	return convertContext(ctx, pdfPath, mode, hotwords, false, progressFn)
+}
+
+// ConvertImageLegacyContext converts a PDF to a screenshot DOCX using the
+// legacy-compatible page-break strategy (pageBreakBefore instead of an empty
+// <w:br> paragraph) so it renders correctly in old WPS builds.
+func ConvertImageLegacyContext(ctx context.Context, pdfPath string, hotwords []string, progressFn func(float64)) (string, error) {
+	return convertContext(ctx, pdfPath, doc.ModeImage, hotwords, true, progressFn)
+}
+
+func convertContext(ctx context.Context, pdfPath string, mode doc.ConvertMode, hotwords []string, legacy bool, progressFn func(float64)) (string, error) {
 	fd, err := fitz.New(pdfPath)
 	if err != nil {
 		return "", fmt.Errorf("open PDF: %w", err)
@@ -55,7 +66,7 @@ func ConvertContext(ctx context.Context, pdfPath string, mode doc.ConvertMode, h
 
 	switch mode {
 	case doc.ModeImage:
-		return convertToImage(ctx, fd, pdfPath, numPages, hotwords, progressFn)
+		return convertToImage(ctx, fd, pdfPath, numPages, hotwords, legacy, progressFn)
 	case doc.ModeText:
 		return convertToText(ctx, fd, pdfPath, numPages, progressFn)
 	default:
@@ -65,9 +76,12 @@ func ConvertContext(ctx context.Context, pdfPath string, mode doc.ConvertMode, h
 
 // ── Image mode (screenshot) ─────────────────────────────────────────────────
 
-func convertToImage(ctx context.Context, fd *fitz.Document, pdfPath string, numPages int, hotwords []string, progressFn func(float64)) (string, error) {
+func convertToImage(ctx context.Context, fd *fitz.Document, pdfPath string, numPages int, hotwords []string, legacy bool, progressFn func(float64)) (string, error) {
 	const dpi = 150.0
 	db := &doc.DocxBuilder{}
+	if legacy {
+		db.SetPageBreakBefore(true)
+	}
 
 	// OCR engine is lazily initialised for scanned pages.
 	var ocrEngine *ocr.Engine

@@ -14,6 +14,12 @@ import (
 // Each image goes on its own page (page break between images).
 type DocxBuilder struct {
 	images []DocxImage
+
+	// pageBreakBefore emits page breaks via <w:pageBreakBefore/> on each
+	// paragraph after the first, instead of an empty paragraph carrying a
+	// <w:br w:type="page"/>. The empty-paragraph form renders as an extra
+	// blank page in old WPS builds, while modern Word collapses it.
+	pageBreakBefore bool
 }
 
 // DocxImage is a single JPEG page to embed in the DOCX.
@@ -27,6 +33,12 @@ type DocxImage struct {
 func (b *DocxBuilder) Add(jpg []byte, w, h int) {
 	b.images = append(b.images, DocxImage{Data: jpg, Width: w, Height: h})
 }
+
+// SetPageBreakBefore controls the page-break strategy. When true, each image
+// paragraph after the first uses <w:pageBreakBefore/> — compatible with older
+// WPS builds that would otherwise render an empty <w:br>-carrying paragraph as
+// a blank page.
+func (b *DocxBuilder) SetPageBreakBefore(v bool) { b.pageBreakBefore = v }
 
 // writeTo writes the .docx file.
 func (b *DocxBuilder) writeTo(w io.Writer) error {
@@ -55,7 +67,7 @@ func (b *DocxBuilder) writeTo(w io.Writer) error {
 		}
 	}
 
-	docXML := buildDocumentXML(b.images)
+	docXML := b.buildDocumentXML()
 	if err := writeFile(zw, "word/document.xml", docXML); err != nil {
 		return err
 	}
@@ -100,17 +112,17 @@ func pxToEMU(px int) int {
 	return px * 9525
 }
 
-func buildDocumentXML(images []DocxImage) string {
-	var b strings.Builder
-	b.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n")
-	b.WriteString(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"`)
-	b.WriteString(` xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`)
-	b.WriteString(` xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"`)
-	b.WriteString(` xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"`)
-	b.WriteString(` xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">` + "\n")
-	b.WriteString(`<w:body>` + "\n")
+func (b *DocxBuilder) buildDocumentXML() string {
+	var out strings.Builder
+	out.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n")
+	out.WriteString(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"`)
+	out.WriteString(` xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`)
+	out.WriteString(` xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"`)
+	out.WriteString(` xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"`)
+	out.WriteString(` xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">` + "\n")
+	out.WriteString(`<w:body>` + "\n")
 
-	for i, img := range images {
+	for i, img := range b.images {
 		rID := i + 1
 		cx := pxToEMU(img.Width)
 		cy := pxToEMU(img.Height)
@@ -128,47 +140,50 @@ func buildDocumentXML(images []DocxImage) string {
 			cy = int(float64(cy) * scale)
 		}
 
-		fmt.Fprintf(&b, `<w:p>`+"\n")
-		fmt.Fprintf(&b, `  <w:r>`+"\n")
-		fmt.Fprintf(&b, `    <w:drawing>`+"\n")
-		fmt.Fprintf(&b, `      <wp:inline distT="0" distB="0" distL="0" distR="0">`+"\n")
-		fmt.Fprintf(&b, `        <wp:extent cx="%d" cy="%d"/>`+"\n", cx, cy)
-		fmt.Fprintf(&b, `        <wp:docPr id="%d" name="Image%d"/>`+"\n", rID, rID)
-		fmt.Fprintf(&b, `        <a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">`+"\n")
-		fmt.Fprintf(&b, `          <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">`+"\n")
-		fmt.Fprintf(&b, `            <pic:pic>`+"\n")
-		fmt.Fprintf(&b, `              <pic:nvPicPr>`+"\n")
-		fmt.Fprintf(&b, `                <pic:cNvPr id="%d" name="Image%d"/>`+"\n", rID, rID)
-		fmt.Fprintf(&b, `                <pic:cNvPicPr/>`+"\n")
-		fmt.Fprintf(&b, `              </pic:nvPicPr>`+"\n")
-		fmt.Fprintf(&b, `              <pic:blipFill>`+"\n")
-		fmt.Fprintf(&b, `                <a:blip r:embed="rId%d"/>`+"\n", rID)
-		fmt.Fprintf(&b, `                <a:stretch><a:fillRect/></a:stretch>`+"\n")
-		fmt.Fprintf(&b, `              </pic:blipFill>`+"\n")
-		fmt.Fprintf(&b, `              <pic:spPr>`+"\n")
-		fmt.Fprintf(&b, `                <a:xfrm><a:off x="0" y="0"/><a:ext cx="%d" cy="%d"/></a:xfrm>`+"\n", cx, cy)
-		fmt.Fprintf(&b, `                <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>`+"\n")
-		fmt.Fprintf(&b, `              </pic:spPr>`+"\n")
-		fmt.Fprintf(&b, `            </pic:pic>`+"\n")
-		fmt.Fprintf(&b, `          </a:graphicData>`+"\n")
-		fmt.Fprintf(&b, `        </a:graphic>`+"\n")
-		fmt.Fprintf(&b, `      </wp:inline>`+"\n")
-		fmt.Fprintf(&b, `    </w:drawing>`+"\n")
-		fmt.Fprintf(&b, `  </w:r>`+"\n")
-		fmt.Fprintf(&b, `</w:p>`+"\n")
+		out.WriteString(`<w:p>` + "\n")
+		if b.pageBreakBefore && i > 0 {
+			out.WriteString(`  <w:pPr><w:pageBreakBefore/></w:pPr>` + "\n")
+		}
+		out.WriteString(`  <w:r>` + "\n")
+		out.WriteString(`    <w:drawing>` + "\n")
+		fmt.Fprintf(&out, `      <wp:inline distT="0" distB="0" distL="0" distR="0">`+"\n")
+		fmt.Fprintf(&out, `        <wp:extent cx="%d" cy="%d"/>`+"\n", cx, cy)
+		fmt.Fprintf(&out, `        <wp:docPr id="%d" name="Image%d"/>`+"\n", rID, rID)
+		fmt.Fprintf(&out, `        <a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">`+"\n")
+		fmt.Fprintf(&out, `          <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">`+"\n")
+		fmt.Fprintf(&out, `            <pic:pic>`+"\n")
+		fmt.Fprintf(&out, `              <pic:nvPicPr>`+"\n")
+		fmt.Fprintf(&out, `                <pic:cNvPr id="%d" name="Image%d"/>`+"\n", rID, rID)
+		fmt.Fprintf(&out, `                <pic:cNvPicPr/>`+"\n")
+		fmt.Fprintf(&out, `              </pic:nvPicPr>`+"\n")
+		fmt.Fprintf(&out, `              <pic:blipFill>`+"\n")
+		fmt.Fprintf(&out, `                <a:blip r:embed="rId%d"/>`+"\n", rID)
+		fmt.Fprintf(&out, `                <a:stretch><a:fillRect/></a:stretch>`+"\n")
+		fmt.Fprintf(&out, `              </pic:blipFill>`+"\n")
+		fmt.Fprintf(&out, `              <pic:spPr>`+"\n")
+		fmt.Fprintf(&out, `                <a:xfrm><a:off x="0" y="0"/><a:ext cx="%d" cy="%d"/></a:xfrm>`+"\n", cx, cy)
+		fmt.Fprintf(&out, `                <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>`+"\n")
+		fmt.Fprintf(&out, `              </pic:spPr>`+"\n")
+		fmt.Fprintf(&out, `            </pic:pic>`+"\n")
+		fmt.Fprintf(&out, `          </a:graphicData>`+"\n")
+		fmt.Fprintf(&out, `        </a:graphic>`+"\n")
+		fmt.Fprintf(&out, `      </wp:inline>`+"\n")
+		fmt.Fprintf(&out, `    </w:drawing>`+"\n")
+		fmt.Fprintf(&out, `  </w:r>`+"\n")
+		fmt.Fprintf(&out, `</w:p>`+"\n")
 
-		if i < len(images)-1 {
-			b.WriteString(`<w:p><w:r><w:br w:type="page"/></w:r></w:p>` + "\n")
+		if !b.pageBreakBefore && i < len(b.images)-1 {
+			out.WriteString(`<w:p><w:r><w:br w:type="page"/></w:r></w:p>` + "\n")
 		}
 	}
 
-	b.WriteString(`  <w:sectPr>` + "\n")
-	b.WriteString(`    <w:pgSz w:w="11906" w:h="16838"/>` + "\n")
-	b.WriteString(`    <w:pgMar w:top="567" w:right="567" w:bottom="567" w:left="567"/>` + "\n")
-	b.WriteString(`  </w:sectPr>` + "\n")
-	b.WriteString(`</w:body>` + "\n")
-	b.WriteString(`</w:document>` + "\n")
-	return b.String()
+	out.WriteString(`  <w:sectPr>` + "\n")
+	out.WriteString(`    <w:pgSz w:w="11906" w:h="16838"/>` + "\n")
+	out.WriteString(`    <w:pgMar w:top="567" w:right="567" w:bottom="567" w:left="567"/>` + "\n")
+	out.WriteString(`  </w:sectPr>` + "\n")
+	out.WriteString(`</w:body>` + "\n")
+	out.WriteString(`</w:document>` + "\n")
+	return out.String()
 }
 
 // SaveDocx saves the builder to a file path using a bufio.Writer.

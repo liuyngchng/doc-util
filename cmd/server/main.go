@@ -7,6 +7,8 @@
 // The server exposes four endpoints:
 //
 //	POST /convert/image  → screenshot DOCX (always works)
+//	POST /convert/image/legacy → screenshot DOCX with pageBreakBefore page
+//	                             breaks (compatible with old WPS builds)
 //	POST /convert/text   → text-layer DOCX (extract text for native PDFs, OCR for scans)
 //	POST /convert/doc    → .doc to .docx conversion (via LibreOffice)
 //	POST /convert/pdf    → .docx / .doc to PDF conversion (via LibreOffice)
@@ -132,6 +134,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /convert/image", limit(maxConcurrent, handleConvertImage))
+	mux.HandleFunc("POST /convert/image/legacy", limit(maxConcurrent, handleConvertImageLegacy))
 	mux.HandleFunc("POST /convert/text", limit(maxConcurrent, handleConvertText))
 	mux.HandleFunc("POST /convert/doc", limit(maxConcurrent, handleConvertDoc))
 	mux.HandleFunc("POST /convert/pdf", limit(maxConcurrent, handleConvertPdf))
@@ -291,12 +294,19 @@ func handleConvertImage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	hotwords := doc.ParseHotwords(r.FormValue("hotwords"))
 	slog.InfoContext(ctx, "conversion started with hotwords", "hotwords_count", len(hotwords), "hotwords", hotwords)
-	convertAndServe(w, r, doc.ModeImage, hotwords)
+	convertAndServe(w, r, doc.ModeImage, hotwords, false)
+}
+
+func handleConvertImageLegacy(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	hotwords := doc.ParseHotwords(r.FormValue("hotwords"))
+	slog.InfoContext(ctx, "legacy conversion started with hotwords", "hotwords_count", len(hotwords), "hotwords", hotwords)
+	convertAndServe(w, r, doc.ModeImage, hotwords, true)
 }
 
 func handleConvertText(w http.ResponseWriter, r *http.Request) {
 	slog.InfoContext(r.Context(), "text conversion started")
-	convertAndServe(w, r, doc.ModeText, nil)
+	convertAndServe(w, r, doc.ModeText, nil, false)
 }
 
 func handleConvertDoc(w http.ResponseWriter, r *http.Request) {
@@ -508,7 +518,7 @@ func handleExtractTxt(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func convertAndServe(w http.ResponseWriter, r *http.Request, mode doc.ConvertMode, hotwords []string) {
+func convertAndServe(w http.ResponseWriter, r *http.Request, mode doc.ConvertMode, hotwords []string, legacy bool) {
 	ctx := r.Context()
 	pdfTmp, headerFilename, fileHash, err := saveUpload(w, r)
 	if err != nil {
@@ -523,13 +533,14 @@ func convertAndServe(w http.ResponseWriter, r *http.Request, mode doc.ConvertMod
 		return
 	}
 
-	bucket, key := convertCacheKey(mode, fileHash, hotwords)
+	bucket, key := convertCacheKey(mode, fileHash, hotwords, legacy)
 
 	// Cache hit: return the previously generated .docx without re-converting.
 	if data, ok := resultCache.Get(bucket, key); ok {
 		slog.InfoContext(ctx, "conversion cache hit",
 			"filename", headerFilename,
 			"mode", mode,
+			"legacy", legacy,
 			"cache_key", shortKey(key),
 		)
 		serveDocxBytes(ctx, w, data, docxFilename(headerFilename, mode))
@@ -539,12 +550,15 @@ func convertAndServe(w http.ResponseWriter, r *http.Request, mode doc.ConvertMod
 	slog.InfoContext(ctx, "conversion started",
 		"filename", headerFilename,
 		"mode", mode,
+		"legacy", legacy,
 	)
 
 	// Convert.
 	convStart := time.Now()
 	var docxPath string
-	if len(hotwords) > 0 && mode == doc.ModeImage {
+	if mode == doc.ModeImage && legacy {
+		docxPath, err = pdf.ConvertImageLegacyContext(ctx, pdfTmp, hotwords, func(pct float64) {})
+	} else if len(hotwords) > 0 && mode == doc.ModeImage {
 		docxPath, err = pdf.ConvertContext(ctx, pdfTmp, mode, hotwords, func(pct float64) {})
 	} else {
 		docxPath, err = pdf.ConvertContext(ctx, pdfTmp, mode, nil, func(pct float64) {})
@@ -557,6 +571,7 @@ func convertAndServe(w http.ResponseWriter, r *http.Request, mode doc.ConvertMod
 			"error", err,
 			"duration_ms", convDuration.Milliseconds(),
 			"mode", mode,
+			"legacy", legacy,
 		)
 		http.Error(w, fmt.Sprintf("conversion failed: %v", err), http.StatusInternalServerError)
 		return
@@ -568,6 +583,7 @@ func convertAndServe(w http.ResponseWriter, r *http.Request, mode doc.ConvertMod
 		"output", filepath.Base(docxPath),
 		"duration_ms", convDuration.Milliseconds(),
 		"mode", mode,
+		"legacy", legacy,
 	)
 
 	docxData, err := os.ReadFile(docxPath)
@@ -586,14 +602,22 @@ func convertAndServe(w http.ResponseWriter, r *http.Request, mode doc.ConvertMod
 // convertCacheKey returns the (bucket, key) pair for a PDF conversion. Image
 // mode includes a canonicalised hotword hash so that different hotword sets
 // cache independently; text mode has no hotwords so it keys on the file alone.
-func convertCacheKey(mode doc.ConvertMode, fileHash []byte, hotwords []string) (string, []byte) {
+// The legacy image mode uses a separate bucket because its page-break strategy
+// produces different bytes from the standard image mode.
+func convertCacheKey(mode doc.ConvertMode, fileHash []byte, hotwords []string, legacy bool) (string, []byte) {
 	if mode == doc.ModeText {
 		return cache.BucketText, fileHash
 	}
+	if legacy {
+		return cache.BucketImageLegacy, imageCacheKey(fileHash, hotwords)
+	}
 
-	// Image mode: incorporate the hotwords into the key. Canonicalise (sort +
-	// lowercase + de-dupe) so that semantically identical hotword inputs share
-	// a cache entry.
+	return cache.BucketImage, imageCacheKey(fileHash, hotwords)
+}
+
+// imageCacheKey builds the cache key for an image-mode conversion, including a
+// canonicalised hotword hash so different hotword sets cache independently.
+func imageCacheKey(fileHash []byte, hotwords []string) []byte {
 	key := make([]byte, len(fileHash)+sha256.Size)
 	copy(key, fileHash)
 	h := sha256.New()
@@ -617,7 +641,7 @@ func convertCacheKey(mode doc.ConvertMode, fileHash []byte, hotwords []string) (
 	}
 	sum := h.Sum(nil)
 	copy(key[len(fileHash):], sum)
-	return cache.BucketImage, key
+	return key
 }
 
 // shortKey returns a short hex identifier for a cache key (first 8 bytes of
